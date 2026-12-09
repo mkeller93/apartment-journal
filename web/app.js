@@ -11,6 +11,10 @@ const uploadUrl = url + "/functions/v1/climate";
 const zone = "Europe/Zurich";
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format();
 const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
+const chartDateTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  timeZoneName: "short", timeZone: zone,
+});
 const axisDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
 const axisTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone });
 const axisDay = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: zone });
@@ -36,6 +40,9 @@ async function pages(makeQuery, signal) {
   }
 }
 
+const chartLeft = 38;
+const chartRight = 12;
+
 function plot(canvas, readings, field, target) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width || !height || !readings.length) return;
@@ -53,7 +60,7 @@ function plot(canvas, readings, field, target) {
   const low = Math.floor(values.reduce((a, b) => Math.min(a, b)) - 1);
   const high = Math.ceil(values.reduce((a, b) => Math.max(a, b)) + 1);
   const first = points[0].time, last = points.at(-1).time;
-  const left = 38, right = width - 12, top = 10, bottom = height - 26;
+  const left = chartLeft, right = width - chartRight, top = 10, bottom = height - 26;
   const x = time => first === last ? (left + right) / 2 : left + (time - first) / (last - first) * (right - left);
   const y = value => bottom - (value - low) / (high - low) * (bottom - top);
   ctx.font = "12px system-ui";
@@ -198,8 +205,29 @@ function Metric({ label, value, detail }) {
   return html`<div className="metric">${label}<strong className="value">${value}</strong>${detail && html`<small>${detail}</small>`}</div>`;
 }
 
+const readingTime = reading => Date.parse(reading.measured_at);
+
+function closestReading(readings, target) {
+  let first = 0;
+  let last = readings.length - 1;
+  while (first < last) {
+    const mid = Math.floor((first + last) / 2);
+    if (readingTime(readings[mid]) > target) first = mid + 1;
+    else last = mid;
+  }
+  return first > 0 && Math.abs(readingTime(readings[first - 1]) - target) <= Math.abs(readingTime(readings[first]) - target) ? first - 1 : first;
+}
+
 function Chart({ title, readings, field, target }) {
   const canvas = useRef(null);
+  const [selection, setSelection] = useState(null);
+  const selectedIndex = selection?.readings === readings ? selection.index : null;
+  const reading = selectedIndex === null ? null : readings[selectedIndex];
+  const newest = readingTime(readings[0]);
+  const oldest = readingTime(readings.at(-1));
+  const position = reading && (newest === oldest ? .5 : (readingTime(reading) - oldest) / (newest - oldest));
+  const outdoor = reading?.["outdoor_" + field];
+  const units = field === "humidity" ? "%" : " °C";
   const hasOutdoor = readings.some(row => row["outdoor_" + field] != null);
   useEffect(() => {
     const element = canvas.current;
@@ -209,6 +237,27 @@ function Chart({ title, readings, field, target }) {
     draw();
     return () => observer.disconnect();
   }, [readings, field, target]);
+  function select(index) {
+    setSelection(previous => previous?.readings === readings && previous.index === index ? previous : { readings, index });
+  }
+  function point(event) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const plotWidth = rect.width - chartLeft - chartRight;
+    if (plotWidth <= 0) return;
+    const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left - chartLeft) / plotWidth));
+    const timestamp = oldest + fraction * (newest - oldest);
+    select(closestReading(readings, timestamp));
+  }
+  function moveSelection(event) {
+    if (event.key === "Escape") {
+      setSelection(null);
+      return;
+    }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const offset = event.key === "ArrowLeft" ? 1 : -1;
+    select(selectedIndex === null ? 0 : Math.max(0, Math.min(readings.length - 1, selectedIndex + offset)));
+  }
   return html`<figure>
     <h3>${title}</h3>
     <figcaption className="chart-legend">
@@ -217,7 +266,21 @@ function Chart({ title, readings, field, target }) {
         html`<span>No outdoor data for these readings</span>`}
       ${target !== undefined && html`<span><i className="threshold" aria-hidden="true"></i>${target}% indoor threshold</span>`}
     </figcaption>
-    <canvas ref=${canvas} role="img" aria-label=${title + (hasOutdoor ? ", indoors and outdoors in Klosters" : ", indoors")}></canvas>
+    <div className="chart-panel" style=${{ "--chart-left": chartLeft + "px", "--chart-right": chartRight + "px", "--reading-x": (position * 100) + "%" }}>
+      <canvas ref=${canvas} role="img" tabIndex="0"
+        aria-label=${title + (hasOutdoor ? ", indoors and outdoors in Klosters" : ", indoors") + ". Use the arrow keys to inspect readings."}
+        onPointerMove=${event => { if (event.pointerType !== "touch") point(event); }}
+        onPointerDown=${point}
+        onPointerLeave=${event => { if (event.pointerType !== "touch") setSelection(null); }}
+        onKeyDown=${moveSelection} onBlur=${() => setSelection(null)}></canvas>
+      ${reading && html`
+        <span className="chart-cursor-track" aria-hidden="true"></span>
+        <div className="chart-reading" role="status">
+          <strong>${chartDateTime.format(new Date(reading.measured_at))}</strong>
+          <div>Indoor <b>${reading[field] + units}</b></div>
+          <div>Outdoor · Klosters <b>${outdoor == null ? "Unavailable" : outdoor + units}</b></div>
+        </div>`}
+    </div>
   </figure>`;
 }
 

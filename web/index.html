@@ -81,6 +81,24 @@
   .chart-legend i { width: 1.35rem; border-top: 2px solid #21604f; }
   .chart-legend .outdoor { border-top: 2px dashed #286ba4; }
   .chart-legend .threshold { border-top: 2px dotted #a26624; }
+  .chart-panel { position: relative; }
+  .chart-panel canvas { cursor: crosshair; }
+  .chart-cursor-track {
+    position: absolute; pointer-events: none; top: 10px; bottom: 26px;
+    left: var(--chart-left); right: var(--chart-right);
+  }
+  .chart-cursor-track::after {
+    content: ""; position: absolute; inset-block: 0; left: var(--reading-x);
+    border-left: 1px dashed #546761;
+  }
+  .chart-reading {
+    position: absolute; pointer-events: none; top: .4rem; z-index: 1;
+    left: clamp(0px, calc(var(--reading-x) - 7rem), calc(100% - 14rem));
+    width: min(14rem, 100%); padding: .55rem .7rem; border-radius: .55rem;
+    background: #163e33; color: white; font-size: .84rem; font-variant-numeric: tabular-nums;
+    box-shadow: 0 .2rem .6rem #172d2830;
+  }
+  .chart-reading div { display: flex; justify-content: space-between; gap: .35rem; }
   .annual-chart { display: grid; gap: .18rem; }
   .annual-row {
     display: grid; grid-template-columns: 2.65rem minmax(0, 1fr) 4.25rem; align-items: center;
