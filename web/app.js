@@ -1,0 +1,465 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "https://esm.sh/react-dom@19.2.3/client?external=react";
+import htm from "https://cdn.jsdelivr.net/npm/htm@3.1.1/+esm";
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.89.0/+esm";
+
+const html = htm.bind(React.createElement);
+const { url, publishableKey } = window.apartmentConfig;
+const db = createClient(url, publishableKey);
+const uploadUrl = url + "/functions/v1/climate";
+const zone = "Europe/Zurich";
+const today = new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format();
+const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
+const axisDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
+const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" });
+const routes = new Map([
+  ["dashboard", ["Overview", "Indoor climate and running costs for your holiday apartment."]],
+  ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
+  ["import", ["HomePod CSV", "Upload readings or connect your Apple Shortcut."]],
+  ["ledger", ["Income and expenses", "Track apartment income and running costs in CHF."]],
+]);
+
+function check({ data, error }) {
+  if (error) throw Error(error.message);
+  return data;
+}
+
+async function pages(makeQuery, signal) {
+  const all = [];
+  for (let start = 0; ; start += 500) {
+    const rows = check(await makeQuery().range(start, start + 499).abortSignal(signal));
+    all.push(...rows);
+    if (rows.length < 500) return all;
+  }
+}
+
+function plot(canvas, readings, field, target) {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height || !readings.length) return;
+  const ratio = window.devicePixelRatio || 1;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(ratio, ratio);
+  const points = [...readings].reverse().map(row => [Date.parse(row.measured_at), Number(row[field])]);
+  const values = points.map(point => point[1]);
+  if (target !== undefined) values.push(target);
+  const low = Math.floor(values.reduce((a, b) => Math.min(a, b)) - 1);
+  const high = Math.ceil(values.reduce((a, b) => Math.max(a, b)) + 1);
+  const first = points[0][0], last = points.at(-1)[0];
+  const left = 38, right = width - 12, top = 10, bottom = height - 26;
+  const x = time => first === last ? (left + right) / 2 : left + (time - first) / (last - first) * (right - left);
+  const y = value => bottom - (value - low) / (high - low) * (bottom - top);
+  ctx.font = "12px system-ui";
+  ctx.fillStyle = "#4c6056";
+  ctx.strokeStyle = "#dee7df";
+  for (let i = 0; i <= 4; i++) {
+    const value = low + (high - low) * i / 4;
+    ctx.beginPath(); ctx.moveTo(left, y(value)); ctx.lineTo(right, y(value)); ctx.stroke();
+    ctx.fillText(Number(value.toFixed(1)), 0, y(value) + 4);
+  }
+  ctx.fillText(axisDate.format(first), left, height - 5);
+  if (last !== first) {
+    const label = axisDate.format(last);
+    ctx.fillText(label, right - ctx.measureText(label).width, height - 5);
+  }
+  if (target !== undefined) {
+    ctx.strokeStyle = "#ae691f";
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath(); ctx.moveTo(left, y(target)); ctx.lineTo(right, y(target)); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.strokeStyle = "#21604f";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  points.forEach(([time, value], index) => {
+    if (!index || time - points[index - 1][0] > 2 * 3600000) ctx.moveTo(x(time), y(value));
+    else ctx.lineTo(x(time), y(value));
+  });
+  ctx.stroke();
+  points.forEach(([time, value]) => {
+    ctx.fillStyle = value > target ? "#ae691f" : "#21604f";
+    ctx.fillRect(x(time) - 1.5, y(value) - 1.5, 3, 3);
+  });
+}
+
+
+function downloadReminder(form) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+  const start = form.elements.day.value.replaceAll("-", "") + "T" + form.elements.time.value.replace(":", "") + "00";
+  const calendar = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Apartment Journal//Ventilation//EN",
+    "BEGIN:VTIMEZONE", "TZID:Europe/Zurich",
+    "BEGIN:DAYLIGHT", "DTSTART:19960331T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "END:DAYLIGHT",
+    "BEGIN:STANDARD", "DTSTART:19961027T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "END:STANDARD",
+    "END:VTIMEZONE", "BEGIN:VEVENT", `UID:${crypto.randomUUID()}@apartment-journal`, `DTSTAMP:${stamp}`,
+    `DTSTART;TZID=Europe/Zurich:${start}`, "DURATION:PT5M", "RRULE:FREQ=DAILY",
+    "SUMMARY:Air the holiday apartment", "DESCRIPTION:If someone is there\\, open the windows wide briefly.",
+    "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:Air the holiday apartment", "END:VALARM",
+    "END:VEVENT", "END:VCALENDAR", "",
+  ].join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([calendar], { type: "text/calendar" }));
+  link.download = "ventilation-reminder.ics";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return "Import the downloaded calendar event to enable the daily reminder.";
+}
+
+function useQuery(load, dependencies, report) {
+  const [result, setResult] = useState([]);
+  useEffect(() => {
+    const controller = new AbortController();
+    setResult([]);
+    load(controller.signal).then(value => {
+      if (!controller.signal.aborted) setResult(value);
+    }).catch(error => {
+      if (!controller.signal.aborted) report(error.message);
+    });
+    return () => controller.abort();
+  }, dependencies);
+  return result;
+}
+
+function useAction(report) {
+  const [busy, setBusy] = useState(false);
+  return [busy, async work => {
+    if (busy) return;
+    setBusy(true);
+    report("");
+    try { await work(); }
+    catch (error) { report(error.message); }
+    finally { setBusy(false); }
+  }];
+}
+
+function TopBar({ user, report }) {
+  const [busy, run] = useAction(report);
+  return html`
+    <header className="topbar">
+      <div className="container-fluid shell d-flex flex-wrap align-items-center justify-content-between gap-3 px-3 px-lg-4 py-3">
+        <div className="d-flex align-items-center gap-3">
+          <span className="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round"><path d="M3 11 12 4l9 7M5 10v10h14V10M10 20v-6h4v6" /></svg></span>
+          <span className="fw-semibold fs-5">Apartment journal</span>
+        </div>
+        ${user && html`<div className="d-flex flex-wrap align-items-center gap-3">
+          <span className="account small">${user.email}</span>
+          <button className="btn btn-sm btn-outline-light" disabled=${busy} onClick=${() => run(async () => check(await db.auth.signOut()))}>Sign out</button>
+        </div>`}
+      </div>
+    </header>`;
+}
+
+function SignIn({ report }) {
+  const [busy, run] = useAction(report);
+  function submit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run(async () => {
+      check(await db.auth.signInWithPassword({
+        email: form.elements.email.value.trim(),
+        password: form.elements.password.value,
+      }));
+      form.reset();
+    });
+  }
+  return html`<section className="signin"><div className="row g-3 align-items-stretch">
+    <div className="col-md-6"><div className="page-intro h-100 d-flex flex-column justify-content-center">
+      <h1>Apartment journal</h1><p className="mb-0">Track indoor climate and running costs for your holiday apartment.</p>
+    </div></div>
+    <div className="col-md-6"><div className="panel h-100">
+      <h2 className="mb-3">Sign in</h2>
+      <form className="d-grid gap-3" method="post" onSubmit=${submit}>
+        <label>Email <input className="form-control" name="email" type="email" autoComplete="username" required /></label>
+        <label>Password <input className="form-control" name="password" type="password" autoComplete="current-password" required /></label>
+        <button className="btn btn-primary" disabled=${busy}>Sign in</button>
+      </form>
+    </div></div>
+  </div></section>`;
+}
+
+function Metric({ label, value, detail }) {
+  return html`<div className="metric">${label}<strong className="value">${value}</strong>${detail && html`<small>${detail}</small>`}</div>`;
+}
+
+function Chart({ title, readings, field, target }) {
+  const canvas = useRef(null);
+  useEffect(() => {
+    const element = canvas.current;
+    const draw = () => plot(element, readings, field, target);
+    const observer = new ResizeObserver(draw);
+    observer.observe(element);
+    draw();
+    return () => observer.disconnect();
+  }, [readings, field, target]);
+  return html`<h3>${title}</h3><canvas ref=${canvas} role="img" aria-label=${title}></canvas>`;
+}
+
+function Climate({ revision, report }) {
+  const [selectedRoom, setRoom] = useState("");
+  const [period, setPeriod] = useState("30");
+  const rooms = useQuery(async signal => check(await db.rpc("reading_rooms").abortSignal(signal)), [revision], report);
+  const room = rooms.includes(selectedRoom) ? selectedRoom : rooms[0] ?? "";
+  const readings = useQuery(async signal => {
+    if (!room) return [];
+    const cutoff = period === "all" ? null : new Date(Date.now() - Number(period) * 86400000).toISOString();
+    return pages(() => {
+      const query = db.from("readings").select("measured_at,temperature,humidity").eq("room", room).order("measured_at", { ascending: false });
+      return cutoff ? query.gte("measured_at", cutoff) : query;
+    }, signal);
+  }, [room, period, revision], report);
+  const latest = readings[0];
+  const fresh = latest && Date.now() - Date.parse(latest.measured_at) <= 2 * 3600000;
+  const warning = fresh && latest.humidity > 50;
+  const high = readings.filter(row => row.humidity > 50).length;
+  return html`<section className="panel">
+    <div className="d-flex flex-wrap justify-content-between align-items-end gap-3">
+      <h2>Indoor climate</h2>
+      <div className="form-grid">
+        <label>Room <select className="form-select" value=${room} onChange=${e => setRoom(e.target.value)}>
+          ${rooms.map(name => html`<option key=${name} value=${name}>${name}</option>`)}
+        </select></label>
+        <label>History <select className="form-select" value=${period} onChange=${e => setPeriod(e.target.value)}>
+          <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="all">All readings</option>
+        </select></label>
+      </div>
+    </div>
+    <div className=${warning ? "notice warning" : "notice"}>
+      ${latest ? "Latest reading · " + dateTime.format(new Date(latest.measured_at)) + " Zurich time" :
+        room ? "No readings in this period." : "Import your HomePod CSV to see the indoor climate."}
+      ${latest && !fresh && " · More than two hours old."}
+      ${warning && " · Above 50%. If someone is there, open the windows wide briefly."}
+    </div>
+    ${latest && html`
+      <div className="grid">
+        <${Metric} label="Latest temperature" value=${latest.temperature + " °C"} />
+        <${Metric} label="Latest humidity" value=${latest.humidity + "%"} />
+        <${Metric} label="Readings above 50%" value=${Math.round(high / readings.length * 100) + "%"} detail=${high + " of " + readings.length + " readings in this period"} />
+      </div>
+      <${Chart} title="Relative humidity" readings=${readings} field="humidity" target=${50} />
+      <${Chart} title="Temperature" readings=${readings} field="temperature" />
+      <details><summary>Recent measurements</summary><div className="table-responsive"><table className="table table-hover">
+        <thead><tr><th>Measured in Zurich time</th><th>Temperature</th><th>Humidity</th></tr></thead>
+        <tbody>${readings.slice(0, 50).map(row => html`<tr key=${row.measured_at}>
+          <td>${dateTime.format(new Date(row.measured_at))}</td><td>${row.temperature} °C</td><td>${row.humidity}%</td>
+        </tr>`)}</tbody>
+      </table></div></details>`}
+    <p className="muted mt-3 mb-0">Swiss FOPH guidance for the heating season is 30–50% indoor relative humidity. Cold walls can collect condensation even when room humidity is within that range. The HomePod measures room air, so these readings cannot confirm mould. <a href="https://www.bag.admin.ch/de/korrektes-lueften-und-heizen">Swiss FOPH ventilation guidance</a></p>
+  </section>`;
+}
+
+function Reminder({ report }) {
+  return html`<section className="panel">
+    <h2>Ventilation reminder</h2>
+    <p>When the apartment is occupied, use a daily calendar reminder to open the windows wide briefly.</p>
+    <form className="form-grid" onSubmit=${e => { e.preventDefault(); report(downloadReminder(e.currentTarget)); }}>
+      <label>First day <input className="form-control" type="date" name="day" defaultValue=${today} required /></label>
+      <label>Time in Zurich <input className="form-control" type="time" name="time" defaultValue="09:00" required /></label>
+      <button className="btn btn-primary">Download calendar reminder</button>
+    </form>
+  </section>`;
+}
+
+const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+
+function Imports({ user, report, onImport }) {
+  const [uploadKey, setUploadKey] = useState("");
+  const [uploading, upload] = useAction(report);
+  const [changingKey, changeKey] = useAction(report);
+  function submit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = form.elements.csv.files[0];
+    upload(async () => {
+      const { session } = check(await db.auth.getSession());
+      if (session?.user.id !== user.id) throw Error("Sign in again to import readings.");
+      const response = await fetch(uploadUrl, {
+        method: "POST",
+        headers: { apikey: publishableKey, Authorization: "Bearer " + session.access_token, "Content-Type": "text/csv" },
+        body: file,
+      });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || result.message || "Import failed.");
+      form.reset();
+      onImport();
+      report(("Imported " + result.added + " readings. " + result.duplicates + " already existed. " + result.message).trim());
+    });
+  }
+  function generate() {
+    changeKey(async () => {
+      const key = hex(crypto.getRandomValues(new Uint8Array(32)));
+      const digest = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key))));
+      check(await db.from("upload_keys").upsert({ user_id: user.id, digest }));
+      setUploadKey(key);
+    });
+  }
+  function revoke() {
+    changeKey(async () => {
+      check(await db.from("upload_keys").delete().eq("user_id", user.id));
+      setUploadKey("");
+      report("Upload key revoked.");
+    });
+  }
+  return html`<section className="panel">
+    <h2>Import readings</h2>
+    <form className="form-grid" onSubmit=${submit}>
+      <label>CSV file <input className="form-control" name="csv" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" required /></label>
+      <button className="btn btn-primary" disabled=${uploading}>Import readings</button>
+    </form>
+    <details><summary>Connect Apple Shortcuts</summary>
+      <p>POST your CSV file as the request body. Set the <code>x-upload-key</code> header using the key generated below.</p>
+      <label>Upload URL <input className="form-control" value=${uploadUrl} readOnly /></label>
+      <div className="form-grid my-3">
+        <button className="btn btn-primary" type="button" disabled=${changingKey} onClick=${generate}>Generate or replace key</button>
+        <button className="btn btn-outline-secondary" type="button" disabled=${changingKey} onClick=${revoke}>Revoke key</button>
+      </div>
+      <output>${uploadKey}</output>
+      <p className="muted mt-3 mb-0">After uploading, use <code>remind</code> from the response in an If action. If true, show <code>message</code> as a notification. Generating a new key replaces the previous one.</p>
+    </details>
+  </section>`;
+}
+
+function Ledger({ user, report }) {
+  const [month, setMonth] = useState(today.slice(0, 7));
+  const [revision, refresh] = useState(0);
+  const [busy, run] = useAction(report);
+  const entries = useQuery(signal => pages(() => {
+    const query = db.from("ledger").select("id,day,kind,description,cents").order("day", { ascending: false }).order("id");
+    if (!month) return query;
+    const end = new Date(month + "-01T00:00:00Z");
+    end.setUTCMonth(end.getUTCMonth() + 1);
+    return query.gte("day", month + "-01").lt("day", end.toISOString().slice(0, 10));
+  }, signal), [month, revision], report);
+  const totals = { income: 0, expense: 0 };
+  for (const entry of entries) totals[entry.kind] += entry.cents;
+  function submit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const { day, kind, description, amount } = Object.fromEntries(new FormData(form));
+    run(async () => {
+      if (!description.trim()) throw Error("Enter a description.");
+      check(await db.from("ledger").insert({ user_id: user.id, day, kind, description: description.trim(), cents: Math.round(Number(amount) * 100) }));
+      setMonth(day.slice(0, 7));
+      form.elements.amount.value = "";
+      form.elements.description.value = "";
+      refresh(value => value + 1);
+    });
+  }
+  function remove(entry) {
+    if (!confirm("Remove " + entry.description + "?")) return;
+    run(async () => {
+      check(await db.from("ledger").delete().eq("id", entry.id).eq("user_id", user.id));
+      refresh(value => value + 1);
+    });
+  }
+  return html`<section className="panel">
+    <h2>Income and expenses</h2>
+    <form className="form-grid" onSubmit=${submit}>
+      <label>Date <input className="form-control" name="day" type="date" defaultValue=${today} required /></label>
+      <label>Type <select className="form-select" name="kind"><option value="expense">Expense</option><option value="income">Income</option></select></label>
+      <label>Description <input className="form-control" name="description" maxLength="200" required /></label>
+      <label>Amount in CHF <input className="form-control" name="amount" type="number" inputMode="decimal" min="0.01" max="21474836.47" step="0.01" required /></label>
+      <button className="btn btn-primary" disabled=${busy}>Add entry</button>
+    </form>
+    <p className="muted mt-2">Cash result equals recorded income minus recorded expenses.</p>
+    <label style=${{maxWidth:"16rem"}}>Show month <input className="form-control" type="month" value=${month} onChange=${e => setMonth(e.target.value)} /></label>
+    <p className="muted">Clear the month to see all entries.</p>
+    <div className="grid">
+      <${Metric} label="Income" value=${chf.format(totals.income / 100)} />
+      <${Metric} label="Expenses" value=${chf.format(totals.expense / 100)} />
+      <${Metric} label="Cash result" value=${chf.format((totals.income - totals.expense) / 100)} />
+    </div>
+    <div className="table-responsive"><table className="table table-hover align-middle">
+      <thead><tr><th>Date</th><th>Description</th><th>Type</th><th>CHF</th><th>Action</th></tr></thead>
+      <tbody>${entries.map(entry => html`<tr key=${entry.id}>
+        <td>${entry.day}</td><td>${entry.description}</td><td>${entry.kind}</td><td>${chf.format(entry.cents / 100)}</td>
+        <td><button className="btn btn-sm btn-outline-secondary" aria-label=${"Remove " + entry.description} disabled=${busy} onClick=${() => remove(entry)}>Remove</button></td>
+      </tr>`)}</tbody>
+    </table></div>
+  </section>`;
+}
+
+function Dashboard({ route, user, report }) {
+  const [revision, refresh] = useState(0);
+  const [title, description] = routes.get(route);
+  const overview = route === "dashboard";
+  return html`<div className="journal-layout">
+    <nav className="nav nav-pills flex-lg-column gap-1 side-nav" aria-label="Apartment journal">
+      ${Array.from(routes, ([name, [label]]) => html`<a key=${name} className="nav-link" href=${"#/" + name} aria-current=${route === name ? "page" : undefined}>${label}</a>`)}
+    </nav>
+    <div>
+      <div className="page-intro"><h1 className="mb-1">${title}</h1><p className="mb-0">${description}</p></div>
+      <div hidden=${!overview && route !== "climate"}>
+        <${Climate} revision=${revision} report=${report} />
+        <${Reminder} report=${report} />
+      </div>
+      <div hidden=${!overview && route !== "import"}>
+        <${Imports} user=${user} report=${report} onImport=${() => refresh(value => value + 1)} />
+      </div>
+      <div hidden=${!overview && route !== "ledger"}><${Ledger} user=${user} report=${report} /></div>
+    </div>
+  </div>`;
+}
+
+const hashRoute = () => location.hash.startsWith("#/") ? location.hash.slice(2) : "";
+
+function App() {
+  const [user, setUser] = useState(undefined);
+  const [status, report] = useState("");
+  const [requested, setRequested] = useState(hashRoute);
+  const returnRoute = useRef(routes.has(requested) ? requested : "dashboard");
+  const verified = useRef(null);
+  useEffect(() => {
+    let revision = 0;
+    const { data: { subscription } } = db.auth.onAuthStateChange((_event, session) => {
+      const current = ++revision;
+      if (!session) {
+        verified.current = null;
+        setUser(null);
+        return;
+      }
+      if (session.user.id === verified.current) return;
+      if (verified.current) {
+        verified.current = null;
+        setUser(undefined);
+      }
+      setTimeout(async () => {
+        if (current !== revision) return;
+        try {
+          const { user: account } = check(await db.auth.getUser(session.access_token));
+          if (current !== revision) return;
+          verified.current = account?.id ?? null;
+          setUser(account);
+          report("");
+        } catch (error) {
+          if (current !== revision) return;
+          setUser(null);
+          report(error.message);
+        }
+      }, 0);
+    });
+    return () => { revision++; subscription.unsubscribe(); };
+  }, []);
+  useEffect(() => {
+    const readRoute = () => setRequested(hashRoute());
+    window.addEventListener("hashchange", readRoute);
+    return () => window.removeEventListener("hashchange", readRoute);
+  }, []);
+  const route = routes.has(requested) ? requested : returnRoute.current;
+  useEffect(() => {
+    if (routes.has(requested)) returnRoute.current = requested;
+    if (user === undefined) return;
+    const hash = "#/" + (user ? route : "sign-in");
+    if (location.hash !== hash) history.replaceState(history.state, "", hash);
+    if (hashRoute() !== requested) setRequested(hashRoute());
+  }, [requested, route, user]);
+  return html`
+    <${TopBar} user=${user} report=${report} />
+    <main className="container-fluid shell px-3 px-lg-4 py-4">
+      <p id="status" role="status" aria-live="polite">${user === undefined ? "Checking your session…" : status}</p>
+      ${user === null && html`<${SignIn} report=${report} />`}
+      ${user && html`<${Dashboard} key=${user.id} route=${route} user=${user} report=${report} />`}
+    </main>`;
+}
+
+createRoot(document.getElementById("root")).render(html`<${App} />`);

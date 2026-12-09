@@ -1,0 +1,7 @@
+project_id = "apartment-manager"
+
+[functions.climate]
+verify_jwt = false
+
+[functions.dashboard]
+verify_jwt = false

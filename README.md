@@ -1,0 +1,58 @@
+# Apartment journal
+
+Import HomePod temperature and humidity readings, see humidity trends by room, and record apartment income and expenses in CHF. The ledger shows monthly and all-time cash results. Record costs such as utilities, maintenance and ownership fees to see how they affect your result.
+
+## Deploy to Supabase
+
+Use Node.js 22 or newer, a Supabase project you control, and the Supabase CLI. In Supabase Authentication, create your email/password user and turn off new user sign-ups if this is a private app. The tables use row-level security so each user sees their own apartment data.
+
+```powershell
+supabase login
+supabase link --project-ref YOUR_PROJECT_REF
+supabase db push
+supabase functions deploy climate
+node build.mjs https://YOUR_PROJECT_REF.supabase.co sb_publishable_YOUR_KEY
+```
+
+The build uses the project URL and **publishable** key from the Supabase dashboard. It produces `dist/index.html` and the page module for the dashboard function.
+
+- To serve the dashboard from Supabase itself, configure a Supabase custom domain, run `supabase functions deploy dashboard`, and open `https://YOUR_CUSTOM_DOMAIN/functions/v1/dashboard`. Open the custom domain URL in your browser even if the build uses the default project URL for requests.
+- With the default `supabase.co` domain, publish `dist/index.html` to a static web host or open it through a local HTTP server. Supabase still runs the database, authentication and upload endpoint.
+
+The app uses `#/sign-in` and the protected routes `#/dashboard`, `#/climate`, `#/import`, and `#/ledger`. Opening a protected link while signed out takes you to sign-in and then back to the requested view. Supabase validates the session, and database policies enforce ownership for journal data.
+
+See the [Supabase deployment guide](https://supabase.com/docs/guides/functions/deploy) and the [HTML serving restrictions](https://supabase.com/docs/guides/functions/limits).
+
+## Publish the React frontend on GitHub Pages
+
+The frontend uses React and Bootstrap with pinned browser imports. The public Pages site serves the root `index.html` from `main`.
+
+To update the site, run the build command above with the Supabase project URL and browser publishable key. Copy `dist/index.html` to the repository root as `index.html`, then commit the build alongside your changes. GitHub Pages publishes the updated file automatically.
+
+The frontend uses hash routes, so links such as `#/import` work under the repository's Pages path. Supabase continues to handle accounts, journal data, and CSV imports.
+
+
+## Import your first CSV
+
+Sign in and choose **Import readings**. The simplest format is:
+
+```csv
+timestamp,temperature,humidity,room
+2026-12-09T08:00:00+01:00,20.4,55.2,Living room
+2026-12-09T09:00:00+01:00,20.1,48.5,Living room
+```
+
+Use Celsius and relative humidity from 0 to 100. The timestamp must include its timezone offset or `Z`. The room column is optional and defaults to **Apartment**. The importer accepts comma, semicolon and tab delimiters, quoted fields, UTF-8 BOM, decimal commas, and common German headers such as `Zeitstempel;Temperatur;Luftfeuchtigkeit;Raum`. With a comma delimiter, put values containing decimal commas in quotes.
+
+Imports allow up to 2,000 data rows and 512 KB per request. A repeated room and timestamp is skipped if already stored. Rows are validated before any are written. If a historical upload does not appear in the default 30-day view, choose **All readings**.
+
+## Connect your existing Apple Shortcut
+
+1. Open **HomePod CSV → Connect Apple Shortcuts** in the dashboard and generate an upload key. Keep this key private. You can revoke or replace it from the dashboard.
+2. Keep your existing CSV action. If necessary, format its timestamp using the custom Shortcuts date format `yyyy-MM-dd'T'HH:mm:ssXXX`.
+3. Add **Get Contents of URL** with the upload URL shown in the dashboard. Choose **POST**, add the `x-upload-key` header, and use the CSV file as the raw **File** request body. Set `Content-Type` to `text/csv`.
+4. Read the JSON response as a dictionary. If `remind` is true, pass `message` to **Show Notification**. For hands-free uploads, run the Shortcut from a personal automation at your preferred times if your device can read the HomePod sensors then.
+
+The humidity notification checks the newest reading per room **in that upload**. It triggers for a newly stored reading above 50% that was taken within the last two hours. Re-uploading the same reading will not send another notification. The dashboard also offers a daily calendar reminder. Import the downloaded `.ics` into your calendar to turn that on.
+
+The 50% flag is based on Swiss FOPH heating-season guidance. The percentage shown on the dashboard counts samples and does not estimate elapsed time at high humidity. A HomePod measures room air, so mould or damp building materials need a separate assessment. [Swiss FOPH guidance](https://www.bag.admin.ch/de/korrektes-lueften-und-heizen)

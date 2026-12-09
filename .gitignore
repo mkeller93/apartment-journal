@@ -1,0 +1,5 @@
+dist/
+supabase/.temp/
+supabase/functions/dashboard/page.ts
+.env
+.env.*
