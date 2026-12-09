@@ -60,6 +60,10 @@ Imports allow up to 2,000 data rows and 512 KB per request. A repeated room and 
 
 New readings include hourly outdoor temperature and relative humidity for Klosters Platz when [Open-Meteo](https://open-meteo.com/) has matching data. The importer uses UTC hours to match the time of measurement. Outdoor conditions are model estimates. If the weather service is unavailable, the sensor readings are still saved. Previously stored readings are kept as imported.
 
+## Log ventilation with Apple Shortcuts
+
+Create a Shortcut named **Log ventilation**. Add **Get Contents of URL**, paste the ventilation URL from Settings, and set the method to `POST`. Add the `x-upload-key` header using your existing HomePod upload key. Leave the JSON body empty. Run it when you open the windows and check the **Ventilation log** in Climate. The response contains `aired_at` and a `message` you can use in an optional **Show Notification** action.
+
 ## Connect your existing Apple Shortcut
 
 1. Open **Settings → HomePod CSV → Connect Apple Shortcuts** and generate an upload key. Keep this key private. You can revoke or replace it from the dashboard.

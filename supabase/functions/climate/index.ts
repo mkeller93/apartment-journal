@@ -17,6 +17,7 @@ Deno.serve(async request => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (request.method !== "POST") return json({ error: "Use POST." }, 405);
 
+  const isVentilation = new URL(request.url).pathname.endsWith("/climate/ventilation");
   try {
     let userId;
     const uploadKey = request.headers.get("x-upload-key");
@@ -35,6 +36,17 @@ Deno.serve(async request => {
       }
     }
     if (!userId) return json({ error: "Sign in or provide a valid upload key." }, 401);
+
+    if (isVentilation) {
+      const logged = await fetch(`${url}/rest/v1/ventilation_events?select=aired_at`, {
+        method: "POST",
+        headers: { ...service, "Content-Type": "application/json", Prefer: "return=representation" },
+        body: JSON.stringify({ user_id: userId }),
+      });
+      if (!logged.ok) throw Error(`Ventilation insert failed with HTTP ${logged.status}.`);
+      const [{ aired_at }] = await logged.json();
+      return json({ aired_at, message: "Ventilation logged." }, 201);
+    }
 
     const reader = request.body?.getReader();
     if (!reader) return json({ error: "Send the CSV as the request body." }, 400);
@@ -87,6 +99,6 @@ Deno.serve(async request => {
     });
   } catch (error) {
     console.error(error);
-    return json({ error: "Could not save readings. Please retry." }, 503);
+    return json({ error: isVentilation ? "Could not log ventilation. Please retry." : "Could not save readings. Please retry." }, 503);
   }
 });

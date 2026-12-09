@@ -8,6 +8,7 @@ const html = htm.bind(React.createElement);
 const { url, publishableKey } = window.apartmentConfig;
 const db = createClient(url, publishableKey);
 const uploadUrl = url + "/functions/v1/climate";
+const ventilationUrl = uploadUrl + "/ventilation";
 const zone = "Europe/Zurich";
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format();
 const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
@@ -353,6 +354,39 @@ function Reminder({ report }) {
       <label>Time in Zurich <input className="form-control" type="time" name="time" defaultValue="09:00" required /></label>
       <button className="btn btn-primary">Download calendar reminder</button>
     </form>
+  </section>`;
+}
+
+function VentilationHistory({ report }) {
+  const [revision, refresh] = useState(0);
+  const events = useQuery(async signal => check(await db.from("ventilation_events")
+    .select("id,aired_at").order("aired_at", { ascending: false }).order("id").limit(20).abortSignal(signal)),
+  [revision], report, null);
+  return html`<section className="panel">
+    <div className="d-flex align-items-center justify-content-between gap-2 mb-2">
+      <h2 className="mb-0">Ventilation log</h2>
+      <button type="button" className="btn btn-sm btn-outline-secondary" onClick=${() => refresh(value => value + 1)}>Refresh</button>
+    </div>
+    ${events && (events.length
+      ? html`<ul className="list-group list-group-flush">${events.map(event => html`
+          <li className="list-group-item px-0">
+            <time dateTime=${event.aired_at}>${chartDateTime.format(new Date(event.aired_at))}</time>
+          </li>`)}
+        </ul>`
+      : html`<p className="muted mb-0">No ventilation logged yet. <a href="#/settings">Set up the Apple Shortcut</a>.</p>`)}
+  </section>`;
+}
+
+function VentilationShortcut() {
+  return html`<section className="panel">
+    <h2>Log ventilation with Apple Shortcuts</h2>
+    <p>Run the Shortcut when you open the windows. Apartment Journal records the current time.</p>
+    <label>Ventilation URL <input className="form-control" value=${ventilationUrl} readOnly /></label>
+    <ol className="mt-3 mb-0">
+      <li>Add <strong>Get Contents of URL</strong> and paste the ventilation URL.</li>
+      <li>Set the method to <code>POST</code> and the <code>x-upload-key</code> header to the key from your HomePod Shortcut.</li>
+      <li>Leave the JSON request body empty. Run the Shortcut, then check the <a href="#/climate">Ventilation log</a>.</li>
+    </ol>
   </section>`;
 }
 
@@ -704,6 +738,7 @@ function Dashboard({ route, user, report }) {
       <div hidden=${!overview && route !== "climate"}>
         <${Climate} revision=${revision} report=${report} />
         <${Reminder} report=${report} />
+        ${(overview || route === "climate") && html`<${VentilationHistory} report=${report} />`}
       </div>
       <div hidden=${!overview && route !== "stays"}>
         <${StayComparison} user=${user} report=${report} pricing=${pricing} revision=${stayRevision}
@@ -716,6 +751,7 @@ function Dashboard({ route, user, report }) {
         <${PriceSettings} title="EV charging assumptions" description=${html`<a href=${routeMap} target="_blank" rel="noopener noreferrer">Samstagern station to Klosters Platz</a> is about 111.9 km by road.`}
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${carPricingFields} />
         <${Imports} user=${user} report=${report} onImport=${() => refresh(value => value + 1)} />
+        <${VentilationShortcut} />
       </div>
     </div>
   </div>`;
