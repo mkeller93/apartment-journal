@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "https://esm.sh/react-dom@19.2.3/client?external=react";
 import htm from "https://cdn.jsdelivr.net/npm/htm@3.1.1/+esm";
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.89.0/+esm";
+import { ventilationAdvice } from "../supabase/functions/climate/ventilation.mjs";
 
 const html = htm.bind(React.createElement);
 const { url, publishableKey } = window.apartmentConfig;
@@ -11,6 +12,8 @@ const zone = "Europe/Zurich";
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format();
 const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
 const axisDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
+const axisTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone });
+const axisDay = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: zone });
 const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" });
 const routes = new Map([
   ["dashboard", ["Overview", "Indoor climate and running costs for your holiday apartment."]],
@@ -41,12 +44,15 @@ function plot(canvas, readings, field, target) {
   canvas.height = height * ratio;
   const ctx = canvas.getContext("2d");
   ctx.scale(ratio, ratio);
-  const points = [...readings].reverse().map(row => [Date.parse(row.measured_at), Number(row[field])]);
-  const values = points.map(point => point[1]);
+  const points = [...readings].reverse().map(row => {
+    const outdoor = row["outdoor_" + field];
+    return { time: Date.parse(row.measured_at), indoor: Number(row[field]), outdoor: outdoor == null ? null : Number(outdoor) };
+  });
+  const values = points.flatMap(({ indoor, outdoor }) => outdoor === null ? [indoor] : [indoor, outdoor]);
   if (target !== undefined) values.push(target);
   const low = Math.floor(values.reduce((a, b) => Math.min(a, b)) - 1);
   const high = Math.ceil(values.reduce((a, b) => Math.max(a, b)) + 1);
-  const first = points[0][0], last = points.at(-1)[0];
+  const first = points[0].time, last = points.at(-1).time;
   const left = 38, right = width - 12, top = 10, bottom = height - 26;
   const x = time => first === last ? (left + right) / 2 : left + (time - first) / (last - first) * (right - left);
   const y = value => bottom - (value - low) / (high - low) * (bottom - top);
@@ -58,29 +64,39 @@ function plot(canvas, readings, field, target) {
     ctx.beginPath(); ctx.moveTo(left, y(value)); ctx.lineTo(right, y(value)); ctx.stroke();
     ctx.fillText(Number(value.toFixed(1)), 0, y(value) + 4);
   }
-  ctx.fillText(axisDate.format(first), left, height - 5);
+  const axis = axisDay.format(first) === axisDay.format(last) ? axisTime : axisDate;
+  ctx.fillText(axis.format(first), left, height - 5);
   if (last !== first) {
-    const label = axisDate.format(last);
+    const label = axis.format(last);
     ctx.fillText(label, right - ctx.measureText(label).width, height - 5);
   }
   if (target !== undefined) {
-    ctx.strokeStyle = "#ae691f";
-    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = "#a26624";
+    ctx.setLineDash([2, 4]);
     ctx.beginPath(); ctx.moveTo(left, y(target)); ctx.lineTo(right, y(target)); ctx.stroke();
     ctx.setLineDash([]);
   }
-  ctx.strokeStyle = "#21604f";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  points.forEach(([time, value], index) => {
-    if (!index || time - points[index - 1][0] > 2 * 3600000) ctx.moveTo(x(time), y(value));
-    else ctx.lineTo(x(time), y(value));
-  });
-  ctx.stroke();
-  points.forEach(([time, value]) => {
-    ctx.fillStyle = value > target ? "#ae691f" : "#21604f";
-    ctx.fillRect(x(time) - 1.5, y(value) - 1.5, 3, 3);
-  });
+  for (const [series, color, dash] of [["indoor", "#21604f", []], ["outdoor", "#286ba4", [6, 4]]]) {
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash(dash);
+    ctx.beginPath();
+    let previousTime;
+    for (const point of points) {
+      const value = point[series];
+      if (value === null) {
+        previousTime = undefined;
+        continue;
+      }
+      const px = x(point.time), py = y(value);
+      if (previousTime === undefined || point.time - previousTime > 2 * 3600000) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+      ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+      previousTime = point.time;
+    }
+    ctx.stroke();
+  }
 }
 
 
@@ -94,7 +110,7 @@ function downloadReminder(form) {
     "BEGIN:STANDARD", "DTSTART:19961027T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "END:STANDARD",
     "END:VTIMEZONE", "BEGIN:VEVENT", `UID:${crypto.randomUUID()}@apartment-journal`, `DTSTAMP:${stamp}`,
     `DTSTART;TZID=Europe/Zurich:${start}`, "DURATION:PT5M", "RRULE:FREQ=DAILY",
-    "SUMMARY:Air the holiday apartment", "DESCRIPTION:If someone is there\\, open the windows wide briefly.",
+    "SUMMARY:Check whether to air the apartment", "DESCRIPTION:Check the ventilation advice in Apartment Journal before airing for humidity control.",
     "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:Air the holiday apartment", "END:VALARM",
     "END:VEVENT", "END:VCALENDAR", "",
   ].join("\r\n");
@@ -184,6 +200,7 @@ function Metric({ label, value, detail }) {
 
 function Chart({ title, readings, field, target }) {
   const canvas = useRef(null);
+  const hasOutdoor = readings.some(row => row["outdoor_" + field] != null);
   useEffect(() => {
     const element = canvas.current;
     const draw = () => plot(element, readings, field, target);
@@ -192,7 +209,16 @@ function Chart({ title, readings, field, target }) {
     draw();
     return () => observer.disconnect();
   }, [readings, field, target]);
-  return html`<h3>${title}</h3><canvas ref=${canvas} role="img" aria-label=${title}></canvas>`;
+  return html`<figure>
+    <h3>${title}</h3>
+    <figcaption className="chart-legend">
+      <span><i aria-hidden="true"></i>Indoor</span>
+      ${hasOutdoor ? html`<span><i className="outdoor" aria-hidden="true"></i>Outdoor · Klosters</span>` :
+        html`<span>No outdoor data for these readings</span>`}
+      ${target !== undefined && html`<span><i className="threshold" aria-hidden="true"></i>${target}% indoor threshold</span>`}
+    </figcaption>
+    <canvas ref=${canvas} role="img" aria-label=${title + (hasOutdoor ? ", indoors and outdoors in Klosters" : ", indoors")}></canvas>
+  </figure>`;
 }
 
 function Climate({ revision, report }) {
@@ -211,6 +237,7 @@ function Climate({ revision, report }) {
   const latest = readings[0];
   const fresh = latest && Date.now() - Date.parse(latest.measured_at) <= 2 * 3600000;
   const warning = fresh && latest.humidity > 50;
+  const advice = latest && ventilationAdvice(latest);
   const high = readings.filter(row => row.humidity > 50).length;
   return html`<section className="panel">
     <div className="d-flex flex-wrap justify-content-between align-items-end gap-3">
@@ -227,8 +254,7 @@ function Climate({ revision, report }) {
     <div className=${warning ? "notice warning" : "notice"}>
       ${latest ? "Latest reading · " + dateTime.format(new Date(latest.measured_at)) + " Zurich time" :
         room ? "No readings in this period." : "Import your HomePod CSV to see the indoor climate."}
-      ${latest && !fresh && " · More than two hours old."}
-      ${warning && " · Above 50%. If someone is there, open the windows wide briefly."}
+      ${advice && html`<p className="mb-0 mt-1"><strong>Ventilation</strong> · ${advice.message}</p>`}
     </div>
     ${latest && html`
       <div className="grid">
@@ -239,8 +265,8 @@ function Climate({ revision, report }) {
           value=${latest.outdoor_temperature == null ? "—" : latest.outdoor_temperature + " °C"}
           detail=${latest.outdoor_humidity == null ? "No weather for this reading" : latest.outdoor_humidity + "% relative humidity"} />
       </div>
-      <${Chart} title="Relative humidity" readings=${readings} field="humidity" target=${50} />
-      <${Chart} title="Temperature" readings=${readings} field="temperature" />
+      <${Chart} title="Relative humidity (%)" readings=${readings} field="humidity" target=${50} />
+      <${Chart} title="Temperature (°C)" readings=${readings} field="temperature" />
       <details><summary>Recent measurements</summary><div className="table-responsive"><table className="table table-hover">
         <thead><tr><th>Measured in Zurich time</th><th>Indoor temperature</th><th>Indoor humidity</th><th>Outdoor temperature</th><th>Outdoor humidity</th></tr></thead>
         <tbody>${readings.slice(0, 50).map(row => html`<tr key=${row.measured_at}>
@@ -257,7 +283,7 @@ function Climate({ revision, report }) {
 function Reminder({ report }) {
   return html`<section className="panel">
     <h2>Ventilation reminder</h2>
-    <p>When the apartment is occupied, use a daily calendar reminder to open the windows wide briefly.</p>
+    <p>Use a daily calendar reminder to check the ventilation advice when the apartment is occupied.</p>
     <form className="form-grid" onSubmit=${e => { e.preventDefault(); report(downloadReminder(e.currentTarget)); }}>
       <label>First day <input className="form-control" type="date" name="day" defaultValue=${today} required /></label>
       <label>Time in Zurich <input className="form-control" type="time" name="time" defaultValue="09:00" required /></label>

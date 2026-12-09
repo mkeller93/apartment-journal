@@ -55,6 +55,8 @@ New readings include hourly outdoor temperature and relative humidity for Kloste
 3. Add **Get Contents of URL** with the upload URL shown in the dashboard. Choose **POST**, add the `x-upload-key` header, and use the CSV file as the raw **File** request body. Set `Content-Type` to `text/csv`.
 4. Read the JSON response as a dictionary. If `remind` is true, pass `message` to **Show Notification**. For hands-free uploads, run the Shortcut from a personal automation at your preferred times if your device can read the HomePod sensors then.
 
-The humidity notification checks the newest reading per room **in that upload**. It triggers for a newly stored reading above 50% that was taken within the last two hours. Re-uploading the same reading will not send another notification. The dashboard also offers a daily calendar reminder. Import the downloaded `.ics` into your calendar to turn that on.
+The humidity notification checks the newest reading per room **in that upload**. It triggers when a newly stored reading from the last two hours is above 50% indoor humidity and Klosters outdoor air is clearly drier. The app compares water vapour pressure estimated from temperature and relative humidity, using a 1 hPa margin. Missing weather and repeat uploads do not trigger an airing notification. The dashboard shows the same advice and offers a daily calendar reminder to check it.
+
+The humidity and temperature charts show indoor readings as solid lines and the matching outdoor estimates as dashed lines. Gaps are left where a reading has no outdoor weather.
 
 The 50% flag is based on Swiss FOPH heating-season guidance. The percentage shown on the dashboard counts samples and does not estimate elapsed time at high humidity. A HomePod measures room air, so mould or damp building materials need a separate assessment. [Swiss FOPH guidance](https://www.bag.admin.ch/de/korrektes-lueften-und-heizen)

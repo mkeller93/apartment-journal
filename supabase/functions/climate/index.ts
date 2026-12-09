@@ -1,5 +1,6 @@
 import { parseReadings } from "./csv.mjs";
 import { addKlostersWeather } from "./weather.mjs";
+import { ventilationAdvice } from "./ventilation.mjs";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -70,17 +71,19 @@ Deno.serve(async request => {
       const previous = latestByRoom.get(reading.room);
       if (!previous || previous.measured_at < reading.measured_at) latestByRoom.set(reading.room, reading);
     }
-    const humidRooms = added.filter((reading: typeof readings[number]) =>
-      new Date(reading.measured_at).toISOString() === latestByRoom.get(reading.room)?.measured_at &&
-      Date.now() - Date.parse(reading.measured_at) <= 2 * 60 * 60 * 1000 && reading.humidity > 50);
+    const messages: string[] = [];
+    for (const reading of added) {
+      if (new Date(reading.measured_at).toISOString() !== latestByRoom.get(reading.room)?.measured_at) continue;
+      const advice = ventilationAdvice(reading);
+      if (advice.remind) messages.push(`${reading.room} is at ${reading.humidity}% humidity. ${advice.message}`);
+    }
     return json({
       received: readings.length,
       added: added.length,
       duplicates: readings.length - added.length,
       weather_added: added.filter((reading: { outdoor_temperature: number | null }) => reading.outdoor_temperature !== null).length,
-      remind: humidRooms.length > 0,
-      message: humidRooms.map((reading: typeof readings[number]) =>
-        `${reading.room} is at ${reading.humidity}% humidity. If someone is there, open the windows wide briefly.`).join("\n"),
+      remind: messages.length > 0,
+      message: messages.join("\n"),
     });
   } catch (error) {
     console.error(error);
