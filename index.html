@@ -81,6 +81,22 @@
   .chart-legend i { width: 1.35rem; border-top: 2px solid #21604f; }
   .chart-legend .outdoor { border-top: 2px dashed #286ba4; }
   .chart-legend .threshold { border-top: 2px dotted #a26624; }
+  .annual-chart { display: grid; gap: .18rem; }
+  .annual-row {
+    display: grid; grid-template-columns: 2.65rem minmax(0, 1fr) 4.25rem; align-items: center;
+    gap: .55rem; padding: .25rem .55rem; border: 1px solid transparent; border-radius: .45rem;
+    text-align: left; color: var(--ink); background: transparent; font-size: .875rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .annual-row:is(:hover, [aria-pressed="true"]) { background: #eef7f2; border-color: var(--line); }
+  .annual-row span:last-child { text-align: right; }
+  .annual-track { position: relative; height: .76rem; background: #e8efec; border-radius: .25rem; }
+  .annual-track::after {
+    content: ""; position: absolute; inset-block: -.15rem; left: var(--break-even);
+    border-left: 2px dashed #82521d;
+  }
+  .annual-bar { display: block; height: 100%; border-radius: .25rem; background: #5d8baf; }
+  .annual-bar.at-target { background: #267458; }
   details { margin-top: 1rem; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .75rem; }
   summary { cursor: pointer; font-weight: 650; }
   details[open] summary { margin-bottom: .75rem; }
@@ -141,9 +157,9 @@ const axisTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-
 const axisDay = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: zone });
 const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" });
 const routes = new Map([
-  ["dashboard", ["Overview", "Indoor climate and running costs for your holiday apartment."]],
+  ["dashboard", ["Overview", "Indoor climate and stay costs for your holiday apartment."]],
   ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
-  ["ledger", ["Income and expenses", "Track apartment income and running costs in CHF."]],
+  ["stays", ["Apartment stays", "Log stays and compare the annual cost of booking elsewhere."]],
   ["settings", ["Settings", "Manage stay comparison rates, HomePod imports, and Apple Shortcuts."]],
 ]);
 
@@ -306,7 +322,7 @@ function SignIn({ report }) {
   }
   return html`<section className="signin"><div className="row g-3 align-items-stretch">
     <div className="col-md-6"><div className="page-intro h-100 d-flex flex-column justify-content-center">
-      <h1>Apartment journal</h1><p className="mb-0">Track indoor climate and running costs for your holiday apartment.</p>
+      <h1>Apartment journal</h1><p className="mb-0">Track indoor climate and stay costs for your holiday apartment.</p>
     </div></div>
     <div className="col-md-6"><div className="panel h-100">
       <h2 className="mb-3">Sign in</h2>
@@ -479,70 +495,13 @@ function Imports({ user, report, onImport }) {
   </section>`;
 }
 
-function Ledger({ user, report }) {
-  const [month, setMonth] = useState(today.slice(0, 7));
-  const [revision, refresh] = useState(0);
-  const [busy, run] = useAction(report);
-  const entries = useQuery(signal => pages(() => {
-    const query = db.from("ledger").select("id,day,kind,description,cents").order("day", { ascending: false }).order("id");
-    if (!month) return query;
-    const end = new Date(month + "-01T00:00:00Z");
-    end.setUTCMonth(end.getUTCMonth() + 1);
-    return query.gte("day", month + "-01").lt("day", end.toISOString().slice(0, 10));
-  }, signal), [month, revision], report);
-  const totals = { income: 0, expense: 0 };
-  for (const entry of entries) totals[entry.kind] += entry.cents;
-  function submit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const { day, kind, description, amount } = Object.fromEntries(new FormData(form));
-    run(async () => {
-      if (!description.trim()) throw Error("Enter a description.");
-      check(await db.from("ledger").insert({ user_id: user.id, day, kind, description: description.trim(), cents: Math.round(Number(amount) * 100) }));
-      setMonth(day.slice(0, 7));
-      form.elements.amount.value = "";
-      form.elements.description.value = "";
-      refresh(value => value + 1);
-    });
-  }
-  function remove(entry) {
-    if (!confirm("Remove " + entry.description + "?")) return;
-    run(async () => {
-      check(await db.from("ledger").delete().eq("id", entry.id).eq("user_id", user.id));
-      refresh(value => value + 1);
-    });
-  }
-  return html`<section className="panel">
-    <h2>Income and expenses</h2>
-    <form className="form-grid" onSubmit=${submit}>
-      <label>Date <input className="form-control" name="day" type="date" defaultValue=${today} required /></label>
-      <label>Type <select className="form-select" name="kind"><option value="expense">Expense</option><option value="income">Income</option></select></label>
-      <label>Description <input className="form-control" name="description" maxLength="200" required /></label>
-      <label>Amount in CHF <input className="form-control" name="amount" type="number" inputMode="decimal" min="0.01" max="21474836.47" step="0.01" required /></label>
-      <button className="btn btn-primary" disabled=${busy}>Add entry</button>
-    </form>
-    <p className="muted mt-2">Cash result equals recorded income minus recorded expenses.</p>
-    <label style=${{maxWidth:"16rem"}}>Show month <input className="form-control" type="month" value=${month} onChange=${e => setMonth(e.target.value)} /></label>
-    <p className="muted">Clear the month to see all entries.</p>
-    <div className="grid">
-      <${Metric} label="Income" value=${chf.format(totals.income / 100)} />
-      <${Metric} label="Expenses" value=${chf.format(totals.expense / 100)} />
-      <${Metric} label="Cash result" value=${chf.format((totals.income - totals.expense) / 100)} />
-    </div>
-    <div className="table-responsive"><table className="table table-hover align-middle">
-      <thead><tr><th>Date</th><th>Description</th><th>Type</th><th>CHF</th><th>Action</th></tr></thead>
-      <tbody>${entries.map(entry => html`<tr key=${entry.id}>
-        <td>${entry.day}</td><td>${entry.description}</td><td>${entry.kind}</td><td>${chf.format(entry.cents / 100)}</td>
-        <td><button className="btn btn-sm btn-outline-secondary" aria-label=${"Remove " + entry.description} disabled=${busy} onClick=${() => remove(entry)}>Remove</button></td>
-      </tr>`)}</tbody>
-    </table></div>
-  </section>`;
-}
 
 const defaultPricing = { monthly_rent: 200000, summer_rate: 25000, winter_rate: 35000 };
 const dayMs = 86400000;
 const stayDateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 const percentage = new Intl.NumberFormat("en-CH", { style: "percent", maximumFractionDigits: 1 });
+const shortMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
+const longMonth = new Intl.DateTimeFormat("en-GB", { month: "long", timeZone: "UTC" });
 const emptyStay = { check_in: "", check_out: "" };
 
 const dateTimeUtc = day => Date.parse(day + "T00:00:00Z");
@@ -570,6 +529,34 @@ function stayComparison(stays, month, pricing) {
   return { nights, rate, summer, estimate, difference: estimate - pricing.monthly_rent, ratio: estimate / pricing.monthly_rent };
 }
 
+function AnnualComparison({ months, year, month, setMonth }) {
+  const maxRatio = Math.max(1.25, ...months.map(entry => entry.ratio));
+  const changeYear = offset => setMonth(String(Number(year) + offset).padStart(4, "0") + month.slice(4));
+  return html`<figure className="annual-comparison my-4" aria-labelledby="annual-comparison-title">
+    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+      <h3 id="annual-comparison-title" className="mb-0">${year} cost comparison</h3>
+      <div className="btn-group btn-group-sm" role="group" aria-label="Comparison year">
+        <button type="button" className="btn btn-outline-secondary" disabled=${year === "0001"} onClick=${() => changeYear(-1)}>Previous year</button>
+        <button type="button" className="btn btn-outline-secondary" disabled=${year === "9998"} onClick=${() => changeYear(1)}>Next year</button>
+      </div>
+    </div>
+    <figcaption className="muted mb-2">Estimated booking cost as a share of rent. The dashed line marks 100% break-even. Select a month for details.</figcaption>
+    <div className="annual-chart" style=${{ "--break-even": 100 / maxRatio + "%" }}>
+      ${months.map(entry => html`<button key=${entry.month} type="button" className="annual-row"
+        aria-pressed=${entry.month === month}
+        aria-label=${longMonth.format(entry.date) + ": " + percentage.format(entry.ratio) + " of rent, " + entry.nights + (entry.nights === 1 ? " night" : " nights")}
+        onClick=${() => setMonth(entry.month)}>
+        <span aria-hidden="true">${shortMonth.format(entry.date)}</span>
+        <span className="annual-track" aria-hidden="true">
+          <span className=${entry.ratio >= 1 ? "annual-bar at-target" : "annual-bar"}
+            style=${{ width: entry.ratio / maxRatio * 100 + "%" }}></span>
+        </span>
+        <span aria-hidden="true">${percentage.format(entry.ratio)}</span>
+      </button>`)}
+    </div>
+  </figure>`;
+}
+
 function StayComparison({ user, report, pricing }) {
   const [month, setMonth] = useState(today.slice(0, 7));
   const [revision, refresh] = useState(0);
@@ -577,10 +564,18 @@ function StayComparison({ user, report, pricing }) {
   const [busy, run] = useAction(report);
   const monthStart = month + "-01";
   const monthEnd = nextMonth(month);
-  const stays = useQuery(signal => pages(() => db.from("apartment_stays")
-    .select("id,check_in,check_out").lt("check_in", monthEnd).gt("check_out", monthStart)
-    .order("check_in", { ascending: false }).order("id"), signal), [month, revision], report, null);
-  const totals = pricing && stays && stayComparison(stays, month, pricing);
+  const year = month.slice(0, 4);
+  const yearStart = year + "-01-01";
+  const yearEnd = String(Number(year) + 1).padStart(4, "0") + "-01-01";
+  const yearStays = useQuery(signal => pages(() => db.from("apartment_stays")
+    .select("id,check_in,check_out").lt("check_in", yearEnd).gt("check_out", yearStart)
+    .order("check_in", { ascending: false }).order("id"), signal), [year, revision], report, null);
+  const stays = yearStays?.filter(stay => stay.check_in < monthEnd && stay.check_out > monthStart);
+  const months = pricing && yearStays && Array.from({ length: 12 }, (_, index) => {
+    const monthKey = year + "-" + String(index + 1).padStart(2, "0");
+    return { month: monthKey, date: dateTimeUtc(monthKey + "-01"), ...stayComparison(yearStays, monthKey, pricing) };
+  });
+  const totals = months?.find(entry => entry.month === month);
   function setField(event) {
     const { name, value } = event.currentTarget;
     setDraft(previous => ({ ...previous, [name]: value }));
@@ -624,9 +619,10 @@ function StayComparison({ user, report, pricing }) {
         <h2 id="stay-comparison-title">Was the apartment worth it?</h2>
         <p className="muted mb-0">Compare your nights in Klosters with the estimated cost of booking elsewhere.</p>
       </div>
-      <label>Comparison month <input className="form-control" type="month" value=${month}
-        onChange=${event => { if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value); }} /></label>
+      <label>Comparison month <input className="form-control" type="month" value=${month} min="0001-01" max="9998-12"
+        onChange=${event => { if (event.target.value && event.target.validity.valid) setMonth(event.target.value); }} /></label>
     </div>
+    ${months && html`<${AnnualComparison} months=${months} year=${year} month=${month} setMonth=${setMonth} />`}
     ${totals && html`<div className="grid">
       <${Metric} label="Monthly apartment cost" value=${chf.format(pricing.monthly_rent / 100)}
         detail=${totals.nights + (totals.nights === 1 ? " night logged" : " nights logged")} />
@@ -634,7 +630,7 @@ function StayComparison({ user, report, pricing }) {
         detail=${chf.format(totals.rate / 100) + " per night · " + (totals.summer ? "Summer" : "Winter")} />
       <${Metric} label="Booking estimate as % of rent" value=${percentage.format(totals.ratio)} detail=${outcome} />
     </div>`}
-    <p className="muted mt-2">100% is break-even. Above 100% means the apartment cost less. Each night counts in the month it starts. <a href="#/settings">Edit comparison rates</a></p>
+    <p className="muted mt-2">Above 100% means the apartment cost less. Each night counts in the month it starts. <a href="#/settings">Edit comparison rates</a></p>
     <form onSubmit=${save}>
       <h3>${draft.id ? "Edit stay" : "Log a stay"}</h3>
       <div className="form-grid">
@@ -714,8 +710,7 @@ function Dashboard({ route, user, report }) {
         <${Climate} revision=${revision} report=${report} />
         <${Reminder} report=${report} />
       </div>
-      <div hidden=${!overview && route !== "ledger"}>
-        <${Ledger} user=${user} report=${report} />
+      <div hidden=${!overview && route !== "stays"}>
         <${StayComparison} user=${user} report=${report} pricing=${pricing} />
       </div>
       <div hidden=${route !== "settings"}>
@@ -728,7 +723,8 @@ function Dashboard({ route, user, report }) {
 
 function hashRoute() {
   const route = location.hash.startsWith("#/") ? location.hash.slice(2) : "";
-  return route === "import" ? "settings" : route;
+  if (route === "import") return "settings";
+  return route === "ledger" ? "stays" : route;
 }
 
 function App() {
