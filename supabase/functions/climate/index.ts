@@ -1,4 +1,5 @@
 import { parseReadings } from "./csv.mjs";
+import { addKlostersWeather } from "./weather.mjs";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -55,10 +56,11 @@ Deno.serve(async request => {
     } catch (error) {
       return json({ error: (error as Error).message }, 400);
     }
+    const enriched = await addKlostersWeather(readings);
     const inserted = await fetch(`${url}/rest/v1/readings?on_conflict=user_id,room,measured_at`, {
       method: "POST",
       headers: { ...service, "Content-Type": "application/json", Prefer: "resolution=ignore-duplicates,return=representation" },
-      body: JSON.stringify(readings.map(reading => ({ ...reading, user_id: userId }))),
+      body: JSON.stringify(enriched.map(reading => ({ ...reading, user_id: userId }))),
     });
     if (!inserted.ok) throw Error(`Reading insert failed with HTTP ${inserted.status}.`);
 
@@ -75,6 +77,7 @@ Deno.serve(async request => {
       received: readings.length,
       added: added.length,
       duplicates: readings.length - added.length,
+      weather_added: added.filter((reading: { outdoor_temperature: number | null }) => reading.outdoor_temperature !== null).length,
       remind: humidRooms.length > 0,
       message: humidRooms.map((reading: typeof readings[number]) =>
         `${reading.room} is at ${reading.humidity}% humidity. If someone is there, open the windows wide briefly.`).join("\n"),

@@ -46,6 +46,8 @@ Use Celsius and relative humidity from 0 to 100. The timestamp must include its 
 
 Imports allow up to 2,000 data rows and 512 KB per request. A repeated room and timestamp is skipped if already stored. Rows are validated before any are written. If a historical upload does not appear in the default 30-day view, choose **All readings**.
 
+New readings include hourly outdoor temperature and relative humidity for Klosters Platz when [Open-Meteo](https://open-meteo.com/) has matching data. The importer uses UTC hours to match the time of measurement. Outdoor conditions are model estimates. If the weather service is unavailable, the sensor readings are still saved. Previously stored readings are kept as imported.
+
 ## Connect your existing Apple Shortcut
 
 1. Open **HomePod CSV → Connect Apple Shortcuts** in the dashboard and generate an upload key. Keep this key private. You can revoke or replace it from the dashboard.

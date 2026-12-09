@@ -204,7 +204,7 @@ function Climate({ revision, report }) {
     if (!room) return [];
     const cutoff = period === "all" ? null : new Date(Date.now() - Number(period) * 86400000).toISOString();
     return pages(() => {
-      const query = db.from("readings").select("measured_at,temperature,humidity").eq("room", room).order("measured_at", { ascending: false });
+      const query = db.from("readings").select("measured_at,temperature,humidity,outdoor_temperature,outdoor_humidity").eq("room", room).order("measured_at", { ascending: false });
       return cutoff ? query.gte("measured_at", cutoff) : query;
     }, signal);
   }, [room, period, revision], report);
@@ -235,15 +235,21 @@ function Climate({ revision, report }) {
         <${Metric} label="Latest temperature" value=${latest.temperature + " °C"} />
         <${Metric} label="Latest humidity" value=${latest.humidity + "%"} />
         <${Metric} label="Readings above 50%" value=${Math.round(high / readings.length * 100) + "%"} detail=${high + " of " + readings.length + " readings in this period"} />
+        <${Metric} label="Outdoors in Klosters"
+          value=${latest.outdoor_temperature == null ? "—" : latest.outdoor_temperature + " °C"}
+          detail=${latest.outdoor_humidity == null ? "No weather for this reading" : latest.outdoor_humidity + "% relative humidity"} />
       </div>
       <${Chart} title="Relative humidity" readings=${readings} field="humidity" target=${50} />
       <${Chart} title="Temperature" readings=${readings} field="temperature" />
       <details><summary>Recent measurements</summary><div className="table-responsive"><table className="table table-hover">
-        <thead><tr><th>Measured in Zurich time</th><th>Temperature</th><th>Humidity</th></tr></thead>
+        <thead><tr><th>Measured in Zurich time</th><th>Indoor temperature</th><th>Indoor humidity</th><th>Outdoor temperature</th><th>Outdoor humidity</th></tr></thead>
         <tbody>${readings.slice(0, 50).map(row => html`<tr key=${row.measured_at}>
           <td>${dateTime.format(new Date(row.measured_at))}</td><td>${row.temperature} °C</td><td>${row.humidity}%</td>
+          <td>${row.outdoor_temperature == null ? "—" : row.outdoor_temperature + " °C"}</td>
+          <td>${row.outdoor_humidity == null ? "—" : row.outdoor_humidity + "%"}</td>
         </tr>`)}</tbody>
-      </table></div></details>`}
+      </table></div></details>
+      <p className="muted mt-3 mb-0">Outdoor values are hourly model estimates for Klosters from <a href="https://open-meteo.com/">Open-Meteo</a>.</p>`}
     <p className="muted mt-3 mb-0">Swiss FOPH guidance for the heating season is 30–50% indoor relative humidity. Cold walls can collect condensation even when room humidity is within that range. The HomePod measures room air, so these readings cannot confirm mould. <a href="https://www.bag.admin.ch/de/korrektes-lueften-und-heizen">Swiss FOPH ventilation guidance</a></p>
   </section>`;
 }
@@ -282,7 +288,10 @@ function Imports({ user, report, onImport }) {
       if (!response.ok) throw Error(result.error || result.message || "Import failed.");
       form.reset();
       onImport();
-      report(("Imported " + result.added + " readings. " + result.duplicates + " already existed. " + result.message).trim());
+      const weather = result.added && Number.isInteger(result.weather_added)
+        ? " Klosters weather saved for " + result.weather_added + " of " + result.added + " new readings."
+        : "";
+      report(("Imported " + result.added + " readings. " + result.duplicates + " already existed." + weather + " " + result.message).trim());
     });
   }
   function generate() {
