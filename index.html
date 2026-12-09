@@ -182,7 +182,8 @@ const routes = new Map([
   ["dashboard", ["Overview", "Indoor climate and stay costs for your holiday apartment."]],
   ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
   ["stays", ["Apartment stays", "Log stays and compare the annual cost of booking elsewhere."]],
-  ["settings", ["Settings", "Manage stay comparison rates, HomePod imports, and Apple Shortcuts."]],
+  ["car", ["Car expenses", "Estimate Škoda Enyaq charging costs for your Klosters stays."]],
+  ["settings", ["Settings", "Manage comparison rates, EV charging, and HomePod imports."]],
 ]);
 
 function check({ data, error }) {
@@ -288,11 +289,11 @@ function downloadReminder(form) {
   return "Import the downloaded calendar event to enable the daily reminder.";
 }
 
-function useQuery(load, dependencies, report, empty = []) {
+function useQuery(load, dependencies, report, empty = [], keepPrevious = false) {
   const [result, setResult] = useState(empty);
   useEffect(() => {
     const controller = new AbortController();
-    setResult(empty);
+    if (!keepPrevious) setResult(empty);
     load(controller.signal).then(value => {
       if (!controller.signal.aborted) setResult(value);
     }).catch(error => {
@@ -577,7 +578,11 @@ function Imports({ user, report, onImport }) {
 }
 
 
-const defaultPricing = { monthly_rent: 200000, summer_rate: 25000, winter_rate: 35000 };
+const defaultPricing = {
+  monthly_rent: 200000, summer_rate: 25000, winter_rate: 35000,
+  ev_distance_km: 111.9, ev_summer_kwh_per_100km: 19, ev_winter_kwh_per_100km: 23, ev_chf_per_kwh: .30,
+};
+const routeMap = "https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=47.19155%2C8.68597%3B46.86936%2C9.88076";
 const dayMs = 86400000;
 const stayDateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
 const percentage = new Intl.NumberFormat("en-CH", { style: "percent", maximumFractionDigits: 1 });
@@ -592,6 +597,7 @@ const nextMonth = month => {
   return end.toISOString().slice(0, 10);
 };
 const nightsBetween = (start, end) => (dateTimeUtc(end) - dateTimeUtc(start)) / dayMs;
+const isSummerMonth = monthNumber => monthNumber >= 6 && monthNumber <= 10;
 
 function stayNightsInMonth(stay, monthStart, monthEnd) {
   const start = stay.check_in > monthStart ? stay.check_in : monthStart;
@@ -603,23 +609,26 @@ function stayComparison(stays, month, pricing) {
   const monthStart = month + "-01";
   const monthEnd = nextMonth(month);
   const nights = stays.reduce((sum, stay) => sum + stayNightsInMonth(stay, monthStart, monthEnd), 0);
-  const monthNumber = Number(month.slice(5));
-  const summer = monthNumber >= 6 && monthNumber <= 10;
+  const summer = isSummerMonth(Number(month.slice(5)));
   const rate = summer ? pricing.summer_rate : pricing.winter_rate;
   const estimate = nights * rate;
   return { nights, rate, summer, estimate, difference: estimate - pricing.monthly_rent, ratio: estimate / pricing.monthly_rent };
 }
 
+function YearButtons({ year, onChange }) {
+  const changeYear = offset => onChange(String(Number(year) + offset).padStart(4, "0"));
+  return html`<div className="btn-group btn-group-sm" role="group" aria-label="Comparison year">
+    <button type="button" className="btn btn-outline-secondary" disabled=${year === "0001"} onClick=${() => changeYear(-1)}>Previous year</button>
+    <button type="button" className="btn btn-outline-secondary" disabled=${year === "9998"} onClick=${() => changeYear(1)}>Next year</button>
+  </div>`;
+}
+
 function AnnualComparison({ months, year, month, setMonth }) {
   const maxRatio = Math.max(1.25, ...months.map(entry => entry.ratio));
-  const changeYear = offset => setMonth(String(Number(year) + offset).padStart(4, "0") + month.slice(4));
   return html`<figure className="annual-comparison my-4" aria-labelledby="annual-comparison-title">
     <div className="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
       <h3 id="annual-comparison-title" className="mb-0">${year} cost comparison</h3>
-      <div className="btn-group btn-group-sm" role="group" aria-label="Comparison year">
-        <button type="button" className="btn btn-outline-secondary" disabled=${year === "0001"} onClick=${() => changeYear(-1)}>Previous year</button>
-        <button type="button" className="btn btn-outline-secondary" disabled=${year === "9998"} onClick=${() => changeYear(1)}>Next year</button>
-      </div>
+      <${YearButtons} year=${year} onChange=${next => setMonth(next + month.slice(4))} />
     </div>
     <figcaption className="muted mb-2">Estimated booking cost as a share of rent. The dashed line marks 100% break-even. Select a month for details.</figcaption>
     <div className="annual-chart" style=${{ "--break-even": 100 / maxRatio + "%" }}>
@@ -638,19 +647,22 @@ function AnnualComparison({ months, year, month, setMonth }) {
   </figure>`;
 }
 
-function StayComparison({ user, report, pricing }) {
+function useYearStays(year, revision, report) {
+  const start = year + "-01-01";
+  const end = String(Number(year) + 1).padStart(4, "0") + "-01-01";
+  return useQuery(signal => pages(() => db.from("apartment_stays")
+    .select("id,check_in,check_out").lt("check_in", end).gte("check_out", start)
+    .order("check_in", { ascending: false }).order("id"), signal), [year, revision], report, null);
+}
+
+function StayComparison({ user, report, pricing, revision, onChange }) {
   const [month, setMonth] = useState(today.slice(0, 7));
-  const [revision, refresh] = useState(0);
   const [draft, setDraft] = useState(emptyStay);
   const [busy, run] = useAction(report);
   const monthStart = month + "-01";
   const monthEnd = nextMonth(month);
   const year = month.slice(0, 4);
-  const yearStart = year + "-01-01";
-  const yearEnd = String(Number(year) + 1).padStart(4, "0") + "-01-01";
-  const yearStays = useQuery(signal => pages(() => db.from("apartment_stays")
-    .select("id,check_in,check_out").lt("check_in", yearEnd).gt("check_out", yearStart)
-    .order("check_in", { ascending: false }).order("id"), signal), [year, revision], report, null);
+  const yearStays = useYearStays(year, revision, report);
   const stays = yearStays?.filter(stay => stay.check_in < monthEnd && stay.check_out > monthStart);
   const months = pricing && yearStays && Array.from({ length: 12 }, (_, index) => {
     const monthKey = year + "-" + String(index + 1).padStart(2, "0");
@@ -675,7 +687,7 @@ function StayComparison({ user, report, pricing }) {
       check(result);
       if (!stayNightsInMonth(fields, monthStart, monthEnd)) setMonth(check_in.slice(0, 7));
       setDraft(emptyStay);
-      refresh(value => value + 1);
+      onChange();
       report(draft.id ? "Stay updated." : "Stay saved.");
     });
   }
@@ -684,7 +696,7 @@ function StayComparison({ user, report, pricing }) {
     run(async () => {
       check(await db.from("apartment_stays").delete().eq("id", stay.id).eq("user_id", user.id).select("id").single());
       if (draft.id === stay.id) setDraft(emptyStay);
-      refresh(value => value + 1);
+      onChange();
       report("Stay removed.");
     });
   }
@@ -740,33 +752,92 @@ function StayComparison({ user, report, pricing }) {
   </section>`;
 }
 
-function PriceSettings({ user, pricing, report, onSave }) {
+function drivingMonths(stays, year, pricing) {
+  const months = Array.from({ length: 12 }, (_, index) => ({
+    date: dateTimeUtc(year + "-" + String(index + 1).padStart(2, "0") + "-01"), legs: 0,
+  }));
+  for (const { check_in, check_out } of stays) {
+    for (const date of [check_in, check_out]) {
+      if (date.slice(0, 4) === year) months[Number(date.slice(5, 7)) - 1].legs++;
+    }
+  }
+  return months.map(({ date, legs }, index) => {
+    const summer = isSummerMonth(index + 1);
+    const consumption = summer ? pricing.ev_summer_kwh_per_100km : pricing.ev_winter_kwh_per_100km;
+    const distance = legs * pricing.ev_distance_km;
+    const energy = distance * consumption / 100;
+    return { date, legs, distance, energy, cost: energy * pricing.ev_chf_per_kwh };
+  });
+}
+
+const drivingQuantity = new Intl.NumberFormat("en-CH", { maximumFractionDigits: 1 });
+
+function CarExpenses({ pricing, revision, report }) {
+  const [year, setYear] = useState(today.slice(0, 4));
+  const stays = useYearStays(year, revision, report);
+  const months = pricing && stays && drivingMonths(stays, year, pricing);
+  const total = key => months.reduce((sum, month) => sum + month[key], 0);
+  return html`<section className="panel" aria-labelledby="car-costs-title">
+    <div className="d-flex flex-wrap align-items-center justify-content-between gap-2">
+      <div>
+        <h2 className="mb-1" id="car-costs-title">${year} charging costs</h2>
+        <p className="muted mb-0">Škoda Enyaq · Samstagern to Klosters Platz</p>
+      </div>
+      <${YearButtons} year=${year} onChange=${setYear} />
+    </div>
+    ${months && html`
+      <div className="grid">
+        <${Metric} label="Driving distance" value=${drivingQuantity.format(total("distance")) + " km"} detail=${total("legs") + " one-way drives"} />
+        <${Metric} label="Estimated energy" value=${drivingQuantity.format(total("energy")) + " kWh"} />
+        <${Metric} label="Estimated charging cost" value=${chf.format(total("cost"))} />
+      </div>
+      <div className="table-responsive"><table className="table table-hover align-middle">
+        <thead><tr><th scope="col">Month</th><th scope="col">One-way drives</th><th scope="col">Distance (km)</th><th scope="col">Energy (kWh)</th><th scope="col">Charging cost</th></tr></thead>
+        <tbody>${months.map(row => html`<tr key=${row.date}>
+          <th scope="row">${longMonth.format(row.date)}</th><td>${row.legs}</td><td>${drivingQuantity.format(row.distance)}</td>
+          <td>${drivingQuantity.format(row.energy)}</td><td>${chf.format(row.cost)}</td>
+        </tr>`)}</tbody>
+      </table></div>`}
+    <p className="muted mt-3 mb-0">Each saved stay counts one drive on check-in and one on check-out. Each drive uses the seasonal rate for its date. <a href="#/settings">Edit charging assumptions</a></p>
+  </section>`;
+}
+
+const stayPricingFields = [
+  ["monthly_rent", "Monthly apartment cost (CHF)", .01, 21474836.47, .01, 100],
+  ["summer_rate", "June–October per night (CHF)", .01, 21474836.47, .01, 100],
+  ["winter_rate", "November–May per night (CHF)", .01, 21474836.47, .01, 100],
+];
+const carPricingFields = [
+  ["ev_distance_km", "One-way distance (km)", .01, 10000, .01, 1],
+  ["ev_summer_kwh_per_100km", "June–October (kWh/100 km)", .01, 999.99, .01, 1],
+  ["ev_winter_kwh_per_100km", "November–May (kWh/100 km)", .01, 999.99, .01, 1],
+  ["ev_chf_per_kwh", "Electricity price (CHF/kWh)", 0, 99.9999, .0001, 1],
+];
+
+function PriceSettings({ user, pricing, report, onSave, fields, title, description }) {
   const [busy, run] = useAction(report);
-  const fields = [
-    ["monthly_rent", "Monthly apartment cost (CHF)"],
-    ["summer_rate", "June–October per night (CHF)"],
-    ["winter_rate", "November–May per night (CHF)"],
-  ];
   function save(event) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
     run(async () => {
-      const rates = Object.fromEntries(fields.map(([name]) => [name, Math.round(Number(values.get(name)) * 100)]));
-      if (Object.values(rates).some(value => !Number.isInteger(value) || value < 1 || value > 2147483647)) {
-        throw Error("Enter positive amounts in CHF.");
-      }
+      const rates = Object.fromEntries(fields.map(([name, label, min, max, , scale]) => {
+        const raw = values.get(name);
+        const value = Number(raw);
+        if (raw == null || raw === "" || !Number.isFinite(value) || value < min || value > max) throw Error("Check the value for " + label + ".");
+        return [name, scale === 100 ? Math.round(value * scale) : value];
+      }));
       check(await db.from("apartment_pricing").upsert({ user_id: user.id, ...rates }));
       onSave();
-      report("Comparison rates saved.");
+      report("Settings saved.");
     });
   }
   return html`<section className="panel">
-    <h2>Stay comparison rates</h2>
-    <p className="muted">Use a nightly estimate for a hotel room or a comparable Airbnb in Klosters.</p>
+    <h2>${title}</h2>
+    <p className="muted">${description}</p>
     ${pricing && html`<form className="form-grid" key=${fields.map(([name]) => pricing[name]).join(":")} onSubmit=${save}>
-      ${fields.map(([name, label]) => html`<label key=${name}>${label}
-        <input className="form-control" name=${name} type="number" inputMode="decimal" min="0.01"
-          max="21474836.47" step="0.01" defaultValue=${(pricing[name] / 100).toFixed(2)} required />
+      ${fields.map(([name, label, min, max, step, scale]) => html`<label key=${name}>${label}
+        <input className="form-control" name=${name} type="number" inputMode="decimal" min=${min}
+          max=${max} step=${step} defaultValue=${pricing[name] / scale} required />
       </label>`)}
       <button className="btn btn-primary" disabled=${busy}>Save rates</button>
     </form>`}
@@ -775,10 +846,12 @@ function PriceSettings({ user, pricing, report, onSave }) {
 
 function Dashboard({ route, user, report }) {
   const [revision, refresh] = useState(0);
+  const [stayRevision, refreshStays] = useState(0);
   const [pricingRevision, refreshPricing] = useState(0);
   const pricing = useQuery(async signal => check(await db.from("apartment_pricing")
-    .select("monthly_rent,summer_rate,winter_rate").eq("user_id", user.id).abortSignal(signal).maybeSingle()) ?? defaultPricing,
-  [user.id, pricingRevision], report, null);
+    .select(Object.keys(defaultPricing).join(",")).eq("user_id", user.id).abortSignal(signal).maybeSingle()) ?? defaultPricing,
+  [user.id, pricingRevision], report, null, true);
+  const pricingSaved = () => refreshPricing(value => value + 1);
   const [title, description] = routes.get(route);
   const overview = route === "dashboard";
   return html`<div className="journal-layout">
@@ -792,10 +865,15 @@ function Dashboard({ route, user, report }) {
         <${Reminder} report=${report} />
       </div>
       <div hidden=${!overview && route !== "stays"}>
-        <${StayComparison} user=${user} report=${report} pricing=${pricing} />
+        <${StayComparison} user=${user} report=${report} pricing=${pricing} revision=${stayRevision}
+          onChange=${() => refreshStays(value => value + 1)} />
       </div>
+      ${route === "car" && html`<${CarExpenses} pricing=${pricing} revision=${stayRevision} report=${report} />`}
       <div hidden=${route !== "settings"}>
-        <${PriceSettings} user=${user} report=${report} pricing=${pricing} onSave=${() => refreshPricing(value => value + 1)} />
+        <${PriceSettings} title="Stay comparison rates" description="Use a nightly estimate for a hotel room or a comparable Airbnb in Klosters."
+          user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${stayPricingFields} />
+        <${PriceSettings} title="EV charging assumptions" description=${html`<a href=${routeMap} target="_blank" rel="noopener noreferrer">Samstagern station to Klosters Platz</a> is about 111.9 km by road.`}
+          user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${carPricingFields} />
         <${Imports} user=${user} report=${report} onImport=${() => refresh(value => value + 1)} />
       </div>
     </div>
