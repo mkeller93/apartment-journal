@@ -185,7 +185,7 @@ const routes = new Map([
   ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
   ["stays", ["Apartment stays", "Log stays and compare the annual cost of booking elsewhere."]],
   ["car", ["Car expenses", "Estimate Škoda Enyaq charging costs for your Klosters stays."]],
-  ["settings", ["Settings", "Manage comparison rates, EV charging, and HomePod imports."]],
+  ["settings", ["Settings", "Manage comparison rates, EV charging, and Apple Shortcuts."]],
 ]);
 
 function check({ data, error }) {
@@ -295,27 +295,6 @@ function plot(canvas, timeline, field, target) {
 }
 
 
-function downloadReminder(form) {
-  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
-  const start = form.elements.day.value.replaceAll("-", "") + "T" + form.elements.time.value.replace(":", "") + "00";
-  const calendar = [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Apartment Journal//Ventilation//EN",
-    "BEGIN:VTIMEZONE", "TZID:Europe/Zurich",
-    "BEGIN:DAYLIGHT", "DTSTART:19960331T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "END:DAYLIGHT",
-    "BEGIN:STANDARD", "DTSTART:19961027T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "END:STANDARD",
-    "END:VTIMEZONE", "BEGIN:VEVENT", `UID:${crypto.randomUUID()}@apartment-journal`, `DTSTAMP:${stamp}`,
-    `DTSTART;TZID=Europe/Zurich:${start}`, "DURATION:PT5M", "RRULE:FREQ=DAILY",
-    "SUMMARY:Check whether to air the apartment", "DESCRIPTION:Check the ventilation advice in Apartment Journal before airing for humidity control.",
-    "BEGIN:VALARM", "TRIGGER:PT0M", "ACTION:DISPLAY", "DESCRIPTION:Air the holiday apartment", "END:VALARM",
-    "END:VEVENT", "END:VCALENDAR", "",
-  ].join("\r\n");
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([calendar], { type: "text/calendar" }));
-  link.download = "ventilation-reminder.ics";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-  return "Import the downloaded calendar event to enable the daily reminder.";
-}
 
 function useQuery(load, dependencies, report, empty = [], keepPrevious = false) {
   const [result, setResult] = useState(empty);
@@ -473,19 +452,19 @@ function Chart({ title, timeline, field, target }) {
   </figure>`;
 }
 
-function Climate({ revision, report, events }) {
+function Climate({ active, report, events }) {
   const [selectedRoom, setRoom] = useState("");
   const [period, setPeriod] = useState("30");
-  const rooms = useQuery(async signal => check(await db.rpc("reading_rooms").abortSignal(signal)), [revision], report);
+  const rooms = useQuery(async signal => active ? check(await db.rpc("reading_rooms").abortSignal(signal)) : [], [active], report);
   const room = rooms.includes(selectedRoom) ? selectedRoom : rooms[0] ?? "";
   const readings = useQuery(async signal => {
-    if (!room) return [];
+    if (!active || !room) return [];
     const cutoff = period === "all" ? null : new Date(Date.now() - Number(period) * 86400000).toISOString();
     return pages(() => {
       const query = db.from("readings").select("measured_at,temperature,humidity,outdoor_temperature,outdoor_humidity").eq("room", room).order("measured_at", { ascending: false });
       return cutoff ? query.gte("measured_at", cutoff) : query;
     }, signal);
-  }, [room, period, revision], report);
+  }, [active, room, period], report);
   const timeline = useMemo(() => {
     const cutoff = period === "all" ? -Infinity : Date.now() - Number(period) * 86400000;
     return chartTimeline(readings, (events ?? []).filter(event => Date.parse(event.aired_at) >= cutoff));
@@ -509,7 +488,7 @@ function Climate({ revision, report, events }) {
     </div>
     <div className=${warning ? "notice warning" : "notice"}>
       ${latest ? "Latest reading · " + dateTime.format(new Date(latest.measured_at)) + " Zurich time" :
-        room ? "No readings in this period." : html`<a href="#/settings">Import your HomePod CSV</a> to see the indoor climate.`}
+        room ? "No readings in this period." : html`<a href="#/settings">Connect your HomePod Shortcut</a> to see indoor readings.`}
       ${advice && html`<p className="mb-0 mt-1"><strong>Ventilation</strong> · ${advice.message}</p>`}
     </div>
     ${latest && html`
@@ -538,17 +517,6 @@ function Climate({ revision, report, events }) {
   </section>`;
 }
 
-function Reminder({ report }) {
-  return html`<section className="panel">
-    <h2>Ventilation reminder</h2>
-    <p>Use a daily calendar reminder to check the ventilation advice when the apartment is occupied.</p>
-    <form className="form-grid" onSubmit=${e => { e.preventDefault(); report(downloadReminder(e.currentTarget)); }}>
-      <label>First day <input className="form-control" type="date" name="day" defaultValue=${today} required /></label>
-      <label>Time in Zurich <input className="form-control" type="time" name="time" defaultValue="09:00" required /></label>
-      <button className="btn btn-primary">Download calendar reminder</button>
-    </form>
-  </section>`;
-}
 
 function VentilationHistory({ events, onRefresh }) {
   return html`<section className="panel">
@@ -566,47 +534,11 @@ function VentilationHistory({ events, onRefresh }) {
   </section>`;
 }
 
-function VentilationShortcut() {
-  return html`<section className="panel">
-    <h2>Log ventilation with Apple Shortcuts</h2>
-    <p>Run the Shortcut when you open the windows. Apartment Journal records the current time.</p>
-    <label>Ventilation URL <input className="form-control" value=${ventilationUrl} readOnly /></label>
-    <ol className="mt-3 mb-0">
-      <li>Add <strong>Get Contents of URL</strong> and paste the ventilation URL.</li>
-      <li>Set the method to <code>POST</code> and the <code>x-upload-key</code> header to the key from your HomePod Shortcut.</li>
-      <li>Leave the JSON request body empty. Run the Shortcut, then check the <a href="#/climate">Ventilation log</a>.</li>
-    </ol>
-  </section>`;
-}
-
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 
-function Imports({ user, report, onImport }) {
+function ShortcutSettings({ user, report }) {
   const [uploadKey, setUploadKey] = useState("");
-  const [uploading, upload] = useAction(report);
   const [changingKey, changeKey] = useAction(report);
-  function submit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const file = form.elements.csv.files[0];
-    upload(async () => {
-      const { session } = check(await db.auth.getSession());
-      if (session?.user.id !== user.id) throw Error("Sign in again to import readings.");
-      const response = await fetch(uploadUrl, {
-        method: "POST",
-        headers: { apikey: publishableKey, Authorization: "Bearer " + session.access_token, "Content-Type": "text/csv" },
-        body: file,
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error || result.message || "Import failed.");
-      form.reset();
-      onImport();
-      const weather = result.added && Number.isInteger(result.weather_added)
-        ? " Klosters weather saved for " + result.weather_added + " of " + result.added + " new readings."
-        : "";
-      report(("Imported " + result.added + " readings. " + result.duplicates + " already existed." + weather + " " + result.message).trim());
-    });
-  }
   function generate() {
     changeKey(async () => {
       const key = hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -623,21 +555,26 @@ function Imports({ user, report, onImport }) {
     });
   }
   return html`<section className="panel">
-    <h2>HomePod CSV</h2>
-    <form className="form-grid" onSubmit=${submit}>
-      <label>CSV file <input className="form-control" name="csv" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" required /></label>
-      <button className="btn btn-primary" disabled=${uploading}>Import readings</button>
-    </form>
-    <details><summary>Connect Apple Shortcuts</summary>
-      <p>POST your CSV file as the request body. Set the <code>x-upload-key</code> header using the key generated below.</p>
-      <label>Upload URL <input className="form-control" value=${uploadUrl} readOnly /></label>
-      <div className="form-grid my-3">
-        <button className="btn btn-primary" type="button" disabled=${changingKey} onClick=${generate}>Generate or replace key</button>
-        <button className="btn btn-outline-secondary" type="button" disabled=${changingKey} onClick=${revoke}>Revoke key</button>
+    <h2>Apple Shortcuts</h2>
+    <p>Use <strong>Get Contents of URL</strong> with <code>POST</code> and the same <code>x-upload-key</code> header for both Shortcuts.</p>
+    <div className="d-flex flex-wrap gap-2 mb-2">
+      <button className="btn btn-primary" type="button" disabled=${changingKey} onClick=${generate}>Generate or replace key</button>
+      <button className="btn btn-outline-secondary" type="button" disabled=${changingKey} onClick=${revoke}>Revoke key</button>
+    </div>
+    <output>${uploadKey}</output>
+    <p className="muted mt-2">Keep this key private. If you replace it, update the header in both Shortcuts.</p>
+    <div className="row g-4">
+      <div className="col-md-6">
+        <h3>HomePod readings</h3>
+        <label>HomePod upload URL <input className="form-control" value=${uploadUrl} readOnly /></label>
+        <p className="muted mt-2 mb-0">Set Request Body to <strong>File</strong>, use your HomePod CSV as the file, and add <code>Content-Type: text/csv</code>. To get an airing notification, show the response’s <code>message</code> when <code>remind</code> is true.</p>
       </div>
-      <output>${uploadKey}</output>
-      <p className="muted mt-3 mb-0">After uploading, use <code>remind</code> from the response in an If action. If true, show <code>message</code> as a notification. Generating a new key replaces the previous one.</p>
-    </details>
+      <div className="col-md-6">
+        <h3>Log ventilation</h3>
+        <label>Ventilation URL <input className="form-control" value=${ventilationUrl} readOnly /></label>
+        <p className="muted mt-2 mb-0">Leave the JSON request body empty. Run the Shortcut when you open the windows and check the <a href="#/climate">Ventilation log</a>.</p>
+      </div>
+    </div>
   </section>`;
 }
 
@@ -909,7 +846,6 @@ function PriceSettings({ user, pricing, report, onSave, fields, title, descripti
 }
 
 function Dashboard({ route, user, report }) {
-  const [revision, refresh] = useState(0);
   const [stayRevision, refreshStays] = useState(0);
   const [pricingRevision, refreshPricing] = useState(0);
   const [ventilationRevision, refreshVentilation] = useState(0);
@@ -930,8 +866,7 @@ function Dashboard({ route, user, report }) {
     <div>
       <div className="page-intro"><h1 className="mb-1">${title}</h1><p className="mb-0">${description}</p></div>
       <div hidden=${!showClimate}>
-        <${Climate} revision=${revision} report=${report} events=${ventilationEvents} />
-        <${Reminder} report=${report} />
+        <${Climate} active=${showClimate} report=${report} events=${ventilationEvents} />
         ${showClimate && html`<${VentilationHistory} events=${ventilationEvents} onRefresh=${() => refreshVentilation(value => value + 1)} />`}
       </div>
       <div hidden=${!overview && route !== "stays"}>
@@ -944,8 +879,7 @@ function Dashboard({ route, user, report }) {
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${stayPricingFields} />
         <${PriceSettings} title="EV charging assumptions" description=${html`<a href=${routeMap} target="_blank" rel="noopener noreferrer">Samstagern station to Klosters Platz</a> is about 111.9 km by road.`}
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${carPricingFields} />
-        <${Imports} user=${user} report=${report} onImport=${() => refresh(value => value + 1)} />
-        <${VentilationShortcut} />
+        <${ShortcutSettings} user=${user} report=${report} />
       </div>
     </div>
   </div>`;
