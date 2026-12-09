@@ -700,7 +700,7 @@ function Dashboard({ route, user, report }) {
   const pricingSaved = () => refreshPricing(value => value + 1);
   const [title, description] = routes.get(route);
   return html`<div className="journal-layout">
-    <nav className="nav nav-pills flex-lg-column gap-1 side-nav" aria-label="Apartment journal">
+    <nav className="nav nav-pills flex-wrap gap-1 top-nav" aria-label="Apartment journal">
       ${Array.from(routes, ([name, [label]]) => html`<a key=${name} className="nav-link" href=${"#/" + name} aria-current=${route === name ? "page" : undefined}>${label}</a>`)}
     </nav>
     <div>

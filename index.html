@@ -33,13 +33,13 @@
   .brand-mark svg { width: 1.25rem; }
   .account { color: #dbede5; overflow-wrap: anywhere; }
   .shell { max-width: 87rem; }
-  .journal-layout { display: grid; gap: 1.25rem; align-items: start; }
+  .journal-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
   .journal-layout > * { min-width: 0; }
-  .side-nav, .panel { background: white; border: 1px solid var(--line); border-radius: 1.1rem; }
-  .side-nav { padding: .55rem; }
-  .side-nav .nav-link { color: var(--muted); font-weight: 650; border-radius: .65rem; padding: .65rem .8rem; }
-  .side-nav .nav-link:hover { background: #f2f7f4; color: var(--pine); }
-  .side-nav .nav-link[aria-current="page"] { color: var(--pine); background: #e2f2e9; }
+  .top-nav, .panel { background: white; border: 1px solid var(--line); border-radius: 1.1rem; }
+  .top-nav { padding: .55rem; }
+  .top-nav .nav-link { color: var(--muted); font-weight: 650; border-radius: .65rem; padding: .65rem .8rem; }
+  .top-nav .nav-link:hover { background: #f2f7f4; color: var(--pine); }
+  .top-nav .nav-link[aria-current="page"] { color: var(--pine); background: #e2f2e9; }
   .page-intro {
     padding: clamp(1.4rem, 4vw, 2.7rem);
     border-radius: 1.1rem;
@@ -123,10 +123,6 @@
   .table th { color: var(--muted); font-size: .85rem; }
   output { display: block; padding: .75rem; background: #eef7f2; border-radius: .6rem; font-family: monospace; overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
-  @media (min-width: 992px) {
-    .journal-layout { grid-template-columns: 13.25rem minmax(0, 1fr); }
-    .side-nav { position: sticky; top: 1rem; }
-  }
 </style>
 </head>
 <body>
@@ -860,7 +856,7 @@ function Dashboard({ route, user, report }) {
   const pricingSaved = () => refreshPricing(value => value + 1);
   const [title, description] = routes.get(route);
   return html`<div className="journal-layout">
-    <nav className="nav nav-pills flex-lg-column gap-1 side-nav" aria-label="Apartment journal">
+    <nav className="nav nav-pills flex-wrap gap-1 top-nav" aria-label="Apartment journal">
       ${Array.from(routes, ([name, [label]]) => html`<a key=${name} className="nav-link" href=${"#/" + name} aria-current=${route === name ? "page" : undefined}>${label}</a>`)}
     </nav>
     <div>
