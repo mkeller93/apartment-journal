@@ -18,8 +18,8 @@ const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" 
 const routes = new Map([
   ["dashboard", ["Overview", "Indoor climate and running costs for your holiday apartment."]],
   ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
-  ["import", ["HomePod CSV", "Upload readings or connect your Apple Shortcut."]],
   ["ledger", ["Income and expenses", "Track apartment income and running costs in CHF."]],
+  ["settings", ["Settings", "Manage stay comparison rates, HomePod imports, and Apple Shortcuts."]],
 ]);
 
 function check({ data, error }) {
@@ -122,11 +122,11 @@ function downloadReminder(form) {
   return "Import the downloaded calendar event to enable the daily reminder.";
 }
 
-function useQuery(load, dependencies, report) {
-  const [result, setResult] = useState([]);
+function useQuery(load, dependencies, report, empty = []) {
+  const [result, setResult] = useState(empty);
   useEffect(() => {
     const controller = new AbortController();
-    setResult([]);
+    setResult(empty);
     load(controller.signal).then(value => {
       if (!controller.signal.aborted) setResult(value);
     }).catch(error => {
@@ -253,7 +253,7 @@ function Climate({ revision, report }) {
     </div>
     <div className=${warning ? "notice warning" : "notice"}>
       ${latest ? "Latest reading · " + dateTime.format(new Date(latest.measured_at)) + " Zurich time" :
-        room ? "No readings in this period." : "Import your HomePod CSV to see the indoor climate."}
+        room ? "No readings in this period." : html`<a href="#/settings">Import your HomePod CSV</a> to see the indoor climate.`}
       ${advice && html`<p className="mb-0 mt-1"><strong>Ventilation</strong> · ${advice.message}</p>`}
     </div>
     ${latest && html`
@@ -336,7 +336,7 @@ function Imports({ user, report, onImport }) {
     });
   }
   return html`<section className="panel">
-    <h2>Import readings</h2>
+    <h2>HomePod CSV</h2>
     <form className="form-grid" onSubmit=${submit}>
       <label>CSV file <input className="form-control" name="csv" type="file" accept=".csv,.tsv,text/csv,text/tab-separated-values" required /></label>
       <button className="btn btn-primary" disabled=${uploading}>Import readings</button>
@@ -414,8 +414,169 @@ function Ledger({ user, report }) {
   </section>`;
 }
 
+const defaultPricing = { monthly_rent: 200000, summer_rate: 25000, winter_rate: 35000 };
+const dayMs = 86400000;
+const stayDateFormat = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeZone: "UTC" });
+const percentage = new Intl.NumberFormat("en-CH", { style: "percent", maximumFractionDigits: 1 });
+const emptyStay = { check_in: "", check_out: "" };
+
+const dateTimeUtc = day => Date.parse(day + "T00:00:00Z");
+const nextMonth = month => {
+  const end = new Date(dateTimeUtc(month + "-01"));
+  end.setUTCMonth(end.getUTCMonth() + 1);
+  return end.toISOString().slice(0, 10);
+};
+const nightsBetween = (start, end) => (dateTimeUtc(end) - dateTimeUtc(start)) / dayMs;
+
+function stayNightsInMonth(stay, monthStart, monthEnd) {
+  const start = stay.check_in > monthStart ? stay.check_in : monthStart;
+  const end = stay.check_out < monthEnd ? stay.check_out : monthEnd;
+  return Math.max(0, nightsBetween(start, end));
+}
+
+function stayComparison(stays, month, pricing) {
+  const monthStart = month + "-01";
+  const monthEnd = nextMonth(month);
+  const nights = stays.reduce((sum, stay) => sum + stayNightsInMonth(stay, monthStart, monthEnd), 0);
+  const monthNumber = Number(month.slice(5));
+  const summer = monthNumber >= 6 && monthNumber <= 10;
+  const rate = summer ? pricing.summer_rate : pricing.winter_rate;
+  const estimate = nights * rate;
+  return { nights, rate, summer, estimate, difference: estimate - pricing.monthly_rent, ratio: estimate / pricing.monthly_rent };
+}
+
+function StayComparison({ user, report, pricing }) {
+  const [month, setMonth] = useState(today.slice(0, 7));
+  const [revision, refresh] = useState(0);
+  const [draft, setDraft] = useState(emptyStay);
+  const [busy, run] = useAction(report);
+  const monthStart = month + "-01";
+  const monthEnd = nextMonth(month);
+  const stays = useQuery(signal => pages(() => db.from("apartment_stays")
+    .select("id,check_in,check_out").lt("check_in", monthEnd).gt("check_out", monthStart)
+    .order("check_in", { ascending: false }).order("id"), signal), [month, revision], report, null);
+  const totals = pricing && stays && stayComparison(stays, month, pricing);
+  function setField(event) {
+    const { name, value } = event.currentTarget;
+    setDraft(previous => ({ ...previous, [name]: value }));
+  }
+  function save(event) {
+    event.preventDefault();
+    run(async () => {
+      const { check_in, check_out } = draft;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(check_in) || !/^\d{4}-\d{2}-\d{2}$/.test(check_out) ||
+          !(nightsBetween(check_in, check_out) > 0)) throw Error("Check-out must be after check-in.");
+      const fields = { user_id: user.id, check_in, check_out };
+      const query = draft.id ? db.from("apartment_stays").update(fields).eq("id", draft.id).eq("user_id", user.id)
+        : db.from("apartment_stays").insert(fields);
+      const result = await query.select("id").single();
+      if (result.error?.code === "23P01") throw Error("These dates overlap a saved stay. Edit that stay or choose different dates.");
+      check(result);
+      if (!stayNightsInMonth(fields, monthStart, monthEnd)) setMonth(check_in.slice(0, 7));
+      setDraft(emptyStay);
+      refresh(value => value + 1);
+      report(draft.id ? "Stay updated." : "Stay saved.");
+    });
+  }
+  function remove(stay) {
+    if (!confirm("Remove this stay?")) return;
+    run(async () => {
+      check(await db.from("apartment_stays").delete().eq("id", stay.id).eq("user_id", user.id).select("id").single());
+      if (draft.id === stay.id) setDraft(emptyStay);
+      refresh(value => value + 1);
+      report("Stay removed.");
+    });
+  }
+  let outcome = "No nights logged.";
+  if (totals?.nights) {
+    const difference = totals.difference;
+    outcome = difference === 0 ? "Break-even." : "Apartment " + (difference > 0 ? "cheaper" : "more expensive") +
+      " by " + chf.format(Math.abs(difference) / 100) + ".";
+  }
+  return html`<section className="panel" aria-labelledby="stay-comparison-title">
+    <div className="d-flex flex-wrap align-items-end justify-content-between gap-2">
+      <div>
+        <h2 id="stay-comparison-title">Was the apartment worth it?</h2>
+        <p className="muted mb-0">Compare your nights in Klosters with the estimated cost of booking elsewhere.</p>
+      </div>
+      <label>Comparison month <input className="form-control" type="month" value=${month}
+        onChange=${event => { if (/^\d{4}-\d{2}$/.test(event.target.value)) setMonth(event.target.value); }} /></label>
+    </div>
+    ${totals && html`<div className="grid">
+      <${Metric} label="Monthly apartment cost" value=${chf.format(pricing.monthly_rent / 100)}
+        detail=${totals.nights + (totals.nights === 1 ? " night logged" : " nights logged")} />
+      <${Metric} label="Estimated booking cost" value=${chf.format(totals.estimate / 100)}
+        detail=${chf.format(totals.rate / 100) + " per night · " + (totals.summer ? "Summer" : "Winter")} />
+      <${Metric} label="Booking estimate as % of rent" value=${percentage.format(totals.ratio)} detail=${outcome} />
+    </div>`}
+    <p className="muted mt-2">100% is break-even. Above 100% means the apartment cost less. Each night counts in the month it starts. <a href="#/settings">Edit comparison rates</a></p>
+    <form onSubmit=${save}>
+      <h3>${draft.id ? "Edit stay" : "Log a stay"}</h3>
+      <div className="form-grid">
+        <label>Check-in <input className="form-control" type="date" name="check_in" value=${draft.check_in} onChange=${setField} required /></label>
+        <label>Check-out <input className="form-control" type="date" name="check_out" value=${draft.check_out} onChange=${setField} required /></label>
+        <button className="btn btn-primary" disabled=${busy}>${draft.id ? "Save changes" : "Save stay"}</button>
+        ${draft.id && html`<button type="button" className="btn btn-outline-secondary" disabled=${busy} onClick=${() => setDraft(emptyStay)}>Cancel</button>`}
+      </div>
+    </form>
+    ${stays && stays.length > 0 && html`
+      <div className="table-responsive mt-4"><table className="table table-hover align-middle">
+        <thead><tr><th>Stay</th><th>Nights this month</th><th>Estimated booking cost</th><th>Actions</th></tr></thead>
+        <tbody>${stays.map(stay => {
+          const nights = stayNightsInMonth(stay, monthStart, monthEnd);
+          return html`<tr key=${stay.id}>
+            <td>${stayDateFormat.format(dateTimeUtc(stay.check_in))} – ${stayDateFormat.format(dateTimeUtc(stay.check_out))}</td>
+            <td>${nights}</td>
+            <td>${totals ? chf.format(nights * totals.rate / 100) : "—"}</td>
+            <td><div className="d-flex gap-2">
+              <button className="btn btn-sm btn-outline-secondary" disabled=${busy} onClick=${() => setDraft(stay)}>Edit</button>
+              <button className="btn btn-sm btn-outline-secondary" disabled=${busy} onClick=${() => remove(stay)}>Remove</button>
+            </div></td>
+          </tr>`;
+        })}</tbody>
+      </table></div>`}
+  </section>`;
+}
+
+function PriceSettings({ user, pricing, report, onSave }) {
+  const [busy, run] = useAction(report);
+  const fields = [
+    ["monthly_rent", "Monthly apartment cost (CHF)"],
+    ["summer_rate", "June–October per night (CHF)"],
+    ["winter_rate", "November–May per night (CHF)"],
+  ];
+  function save(event) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    run(async () => {
+      const rates = Object.fromEntries(fields.map(([name]) => [name, Math.round(Number(values.get(name)) * 100)]));
+      if (Object.values(rates).some(value => !Number.isInteger(value) || value < 1 || value > 2147483647)) {
+        throw Error("Enter positive amounts in CHF.");
+      }
+      check(await db.from("apartment_pricing").upsert({ user_id: user.id, ...rates }));
+      onSave();
+      report("Comparison rates saved.");
+    });
+  }
+  return html`<section className="panel">
+    <h2>Stay comparison rates</h2>
+    <p className="muted">Use a nightly estimate for a hotel room or a comparable Airbnb in Klosters.</p>
+    ${pricing && html`<form className="form-grid" key=${fields.map(([name]) => pricing[name]).join(":")} onSubmit=${save}>
+      ${fields.map(([name, label]) => html`<label key=${name}>${label}
+        <input className="form-control" name=${name} type="number" inputMode="decimal" min="0.01"
+          max="21474836.47" step="0.01" defaultValue=${(pricing[name] / 100).toFixed(2)} required />
+      </label>`)}
+      <button className="btn btn-primary" disabled=${busy}>Save rates</button>
+    </form>`}
+  </section>`;
+}
+
 function Dashboard({ route, user, report }) {
   const [revision, refresh] = useState(0);
+  const [pricingRevision, refreshPricing] = useState(0);
+  const pricing = useQuery(async signal => check(await db.from("apartment_pricing")
+    .select("monthly_rent,summer_rate,winter_rate").eq("user_id", user.id).abortSignal(signal).maybeSingle()) ?? defaultPricing,
+  [user.id, pricingRevision], report, null);
   const [title, description] = routes.get(route);
   const overview = route === "dashboard";
   return html`<div className="journal-layout">
@@ -428,15 +589,22 @@ function Dashboard({ route, user, report }) {
         <${Climate} revision=${revision} report=${report} />
         <${Reminder} report=${report} />
       </div>
-      <div hidden=${!overview && route !== "import"}>
+      <div hidden=${!overview && route !== "ledger"}>
+        <${Ledger} user=${user} report=${report} />
+        <${StayComparison} user=${user} report=${report} pricing=${pricing} />
+      </div>
+      <div hidden=${route !== "settings"}>
+        <${PriceSettings} user=${user} report=${report} pricing=${pricing} onSave=${() => refreshPricing(value => value + 1)} />
         <${Imports} user=${user} report=${report} onImport=${() => refresh(value => value + 1)} />
       </div>
-      <div hidden=${!overview && route !== "ledger"}><${Ledger} user=${user} report=${report} /></div>
     </div>
   </div>`;
 }
 
-const hashRoute = () => location.hash.startsWith("#/") ? location.hash.slice(2) : "";
+function hashRoute() {
+  const route = location.hash.startsWith("#/") ? location.hash.slice(2) : "";
+  return route === "import" ? "settings" : route;
+}
 
 function App() {
   const [user, setUser] = useState(undefined);

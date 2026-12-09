@@ -19,7 +19,7 @@ The build uses the project URL and **publishable** key from the Supabase dashboa
 - To serve the dashboard from Supabase itself, configure a Supabase custom domain, run `supabase functions deploy dashboard`, and open `https://YOUR_CUSTOM_DOMAIN/functions/v1/dashboard`. Open the custom domain URL in your browser even if the build uses the default project URL for requests.
 - With the default `supabase.co` domain, publish `dist/index.html` to a static web host or open it through a local HTTP server. Supabase still runs the database, authentication and upload endpoint.
 
-The app uses `#/sign-in` and the protected routes `#/dashboard`, `#/climate`, `#/import`, and `#/ledger`. Opening a protected link while signed out takes you to sign-in and then back to the requested view. Supabase validates the session, and database policies enforce ownership for journal data.
+The app uses `#/sign-in` and the protected routes `#/dashboard`, `#/climate`, `#/ledger`, and `#/settings`. Existing `#/import` links redirect to Settings. Opening a protected link while signed out takes you to sign-in and then back to the requested view. Supabase validates the session, and database policies enforce ownership for journal data.
 
 See the [Supabase deployment guide](https://supabase.com/docs/guides/functions/deploy) and the [HTML serving restrictions](https://supabase.com/docs/guides/functions/limits).
 
@@ -32,9 +32,15 @@ To update the site, run the build command above with the Supabase project URL an
 The frontend uses hash routes, so links such as `#/import` work under the repository's Pages path. Supabase continues to handle accounts, journal data, and CSV imports.
 
 
+## Compare apartment costs
+
+Under **Income and expenses**, log each stay using its check-in and check-out dates. The check-out day is excluded, and stays spanning months are split by night. The estimate starts at CHF 250 per night in June–October and CHF 350 in November–May. **Settings** lets you change both rates and the CHF 2,000 monthly apartment cost. Saved rates apply to every month in the comparison.
+
+The percentage is expected booking cost divided by monthly apartment cost. At 100% the costs are equal. Above 100%, the apartment cost less than the estimated alternative.
+
 ## Import your first CSV
 
-Sign in and choose **Import readings**. The simplest format is:
+Sign in, open **Settings → HomePod CSV**, and choose **Import readings**. The simplest format is:
 
 ```csv
 timestamp,temperature,humidity,room
@@ -50,7 +56,7 @@ New readings include hourly outdoor temperature and relative humidity for Kloste
 
 ## Connect your existing Apple Shortcut
 
-1. Open **HomePod CSV → Connect Apple Shortcuts** in the dashboard and generate an upload key. Keep this key private. You can revoke or replace it from the dashboard.
+1. Open **Settings → HomePod CSV → Connect Apple Shortcuts** and generate an upload key. Keep this key private. You can revoke or replace it from the dashboard.
 2. Keep your existing CSV action. If necessary, format its timestamp using the custom Shortcuts date format `yyyy-MM-dd'T'HH:mm:ssXXX`.
 3. Add **Get Contents of URL** with the upload URL shown in the dashboard. Choose **POST**, add the `x-upload-key` header, and use the CSV file as the raw **File** request body. Set `Content-Type` to `text/csv`.
 4. Read the JSON response as a dictionary. If `remind` is true, pass `message` to **Show Notification**. For hands-free uploads, run the Shortcut from a personal automation at your preferred times if your device can read the HomePod sensors then.
