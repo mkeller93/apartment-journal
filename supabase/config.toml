@@ -8,3 +8,6 @@ verify_jwt = false
 
 [functions.trip-menu]
 verify_jwt = true
+
+[functions.calendar-sync]
+verify_jwt = false

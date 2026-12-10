@@ -606,6 +606,73 @@ function FavouriteMeals({ user, report }) {
     </form>`}
   </section>`;
 }
+
+async function calendarAction(action, values = {}, signal) {
+  const { session } = check(await db.auth.getSession());
+  if (!session) throw Error("Sign in again to manage calendar sync.");
+  const response = await fetch(url + "/functions/v1/calendar-sync", {
+    method: "POST",
+    headers: { apikey: publishableKey, Authorization: "Bearer " + session.access_token, "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...values }),
+    signal,
+  });
+  const result = await response.json();
+  if (!response.ok) throw Error(result.error || "Calendar sync is unavailable.");
+  return result;
+}
+
+function CalendarSettings({ report, onSync }) {
+  const [status, setStatus] = useState(null);
+  const [busy, run] = useAction(report);
+  useEffect(() => {
+    const controller = new AbortController();
+    calendarAction("status", {}, controller.signal).then(result => {
+      if (!controller.signal.aborted) setStatus(result);
+    }).catch(error => {
+      if (!controller.signal.aborted) report(error.message);
+    });
+    return () => controller.abort();
+  }, []);
+  function save(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const feedUrl = form.elements.ical.value.trim();
+    run(async () => {
+      const result = await calendarAction("save", { feedUrl });
+      form.reset();
+      setStatus(result);
+      onSync();
+    });
+  }
+  function syncNow() {
+    run(async () => {
+      setStatus(await calendarAction("sync"));
+      onSync();
+    });
+  }
+  function disconnect() {
+    run(async () => setStatus(await calendarAction("disconnect")));
+  }
+  const summary = status?.last_summary;
+  return html`<section className="panel">
+    <h2>Google Calendar sync</h2>
+    <p className="muted">Paste the <strong>Secret address in iCal format</strong> from your dedicated Klosters calendar. Use all-day events, ending on the last night of each trip. The app adds upcoming stays and checks for changes every 15 minutes.</p>
+    <form className="form-grid" onSubmit=${save}>
+      <label>Secret iCal link <input className="form-control" name="ical" type="password" inputMode="url"
+        placeholder="https://calendar.google.com/calendar/ical/…" autoComplete="off" maxLength="2048" required /></label>
+      <button className="btn btn-primary" disabled=${busy}>${status?.connected ? "Replace link and sync" : "Save link and sync"}</button>
+    </form>
+    ${status?.connected && html`
+      <p className="mt-3 mb-1" role="status">${status.synced_at ? "Last successful sync · " + dateTime.format(new Date(status.synced_at)) + " Zurich time" : "Link saved."}</p>
+      ${summary && html`<p className="muted mb-2">${summary.added} added · ${summary.updated} updated · ${summary.skipped} skipped</p>`}
+      ${status.last_error && html`<p className="notice warning" role="status">${status.last_error}</p>`}
+      <div className="d-flex flex-wrap gap-2">
+        <button type="button" className="btn btn-outline-secondary" disabled=${busy} onClick=${syncNow}>Sync now</button>
+        <button type="button" className="btn btn-outline-secondary" disabled=${busy} onClick=${disconnect}>Disconnect calendar</button>
+      </div>
+      <p className="muted mt-2 mb-0">If you cancel a trip, remove it from Google Calendar first, then remove the stay from the journal. Disconnecting preserves added stays.</p>`}
+  </section>`;
+}
 const isSummerMonth = monthNumber => monthNumber >= 6 && monthNumber <= 10;
 
 function stayNightsInMonth(stay, monthStart, monthEnd) {
@@ -660,7 +727,7 @@ function useYearStays(year, revision, report) {
   const start = year + "-01-01";
   const end = String(Number(year) + 1).padStart(4, "0") + "-01-01";
   return useQuery(signal => pages(() => db.from("apartment_stays")
-    .select("id,check_in,check_out").lt("check_in", end).gte("check_out", start)
+    .select("id,check_in,check_out,calendar_event_id").lt("check_in", end).gte("check_out", start)
     .order("check_in", { ascending: false }).order("id"), signal), [year, revision], report, null);
 }
 
@@ -748,7 +815,8 @@ function StayComparison({ user, report, pricing, revision, onChange }) {
         <tbody>${stays.map(stay => {
           const nights = stayNightsInMonth(stay, monthStart, monthEnd);
           return html`<tr key=${stay.id}>
-            <td>${stayDateFormat.format(dateTimeUtc(stay.check_in))} – ${stayDateFormat.format(dateTimeUtc(stay.check_out))}</td>
+            <td>${stayDateFormat.format(dateTimeUtc(stay.check_in))} – ${stayDateFormat.format(dateTimeUtc(stay.check_out))}
+              ${stay.calendar_event_id && html`<small className="d-block muted">Google Calendar</small>`}</td>
             <td>${nights}</td>
             <td>${totals ? chf.format(nights * totals.rate / 100) : "—"}</td>
             <td><div className="d-flex gap-2">
@@ -890,6 +958,7 @@ function Dashboard({ route, user, report }) {
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${carPricingFields} />
         <${ShortcutSettings} user=${user} report=${report} />
         <${FavouriteMeals} user=${user} report=${report} />
+        ${route === "settings" && html`<${CalendarSettings} report=${report} onSync=${() => refreshStays(value => value + 1)} />`}
       </div>
     </div>
   </div>`;

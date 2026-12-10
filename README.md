@@ -38,6 +38,12 @@ Under **Apartment stays**, log each stay using its check-in and check-out dates.
 
 The annual chart shows estimated booking cost as a percentage of rent for all 12 months. At 100% the costs are equal. Above 100%, the apartment cost less than the estimated alternative. Select a month to see the costs and stays for that month.
 
+## Sync stays from Google Calendar
+
+Create a private Google Calendar for Klosters stays. Enter each trip as an all-day event and select the nights you stay. For example, select Friday and Saturday for a Friday arrival and Sunday departure. In Google Calendar's settings for that calendar, open **Integrate calendar** and copy **Secret address in iCal format**. Paste it into **Apartment Journal → Settings → Google Calendar sync** and choose **Save link and sync**.
+
+Supabase Cron checks connected calendars every 15 minutes. The app also offers **Sync now**. It imports all-day stays that have not ended and updates future stays when the same event changes. Matching manually entered dates are preserved. Overlapping entries and timed events are skipped. Recurring events are checked up to one year ahead. Remove cancelled events in Google Calendar and then remove their entries from the journal. Disconnecting removes the saved link and preserves existing stays.
+
 ## Plan an upcoming trip
 
 **Upcoming trip** uses your next saved stay and shows up to three days of Klosters weather from check-in, when available within Open-Meteo’s 16-day forecast window. Save meal ideas in **Settings → Favourite meals**.
