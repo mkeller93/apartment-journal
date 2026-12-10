@@ -68,7 +68,13 @@ New readings include hourly outdoor temperature and relative humidity for Kloste
 
 ## Apple Shortcuts
 
-Find both URLs and the shared upload key under **Settings → Apple Shortcuts**. If you replace the key, update it in both Shortcuts.
+Find the URLs and the shared upload key under **Settings → Apple Shortcuts**. If you replace the key, update it in every connected Shortcut.
+
+### Vacuum before a stay
+
+1. POST to the **Vacuum check URL** with the `x-upload-key` header and an empty body. The eligible check-in dates are today, tomorrow, and the day after tomorrow in Zurich time.
+2. If the response has `clean: true`, save the returned `id` and run your vacuum Shortcut. If it has `clean: false`, stop.
+3. After cleaning succeeds, POST to the **Vacuum confirm URL** with the same header and a JSON body containing the saved ID, such as `{"id":"the returned UUID"}`. The response has `confirmed: true`. Repeating a confirmation is safe, and later checks skip the confirmed stay.
 
 ### Log ventilation
 

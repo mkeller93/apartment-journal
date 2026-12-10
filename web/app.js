@@ -9,6 +9,8 @@ const { url, publishableKey } = window.apartmentConfig;
 const db = createClient(url, publishableKey);
 const uploadUrl = url + "/functions/v1/climate";
 const ventilationUrl = uploadUrl + "/ventilation";
+const vacuumCheckUrl = uploadUrl + "/vacuum/check";
+const vacuumConfirmUrl = uploadUrl + "/vacuum/confirm";
 const zone = "Europe/Zurich";
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: zone }).format();
 const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
@@ -397,23 +399,30 @@ function ShortcutSettings({ user, report }) {
   }
   return html`<section className="panel">
     <h2>Apple Shortcuts</h2>
-    <p>Use <strong>Get Contents of URL</strong> with <code>POST</code> and the same <code>x-upload-key</code> header for both Shortcuts.</p>
+    <p>Use <strong>Get Contents of URL</strong> with <code>POST</code> and the same <code>x-upload-key</code> header for each Shortcut.</p>
     <div className="d-flex flex-wrap gap-2 mb-2">
       <button className="btn btn-primary" type="button" disabled=${changingKey} onClick=${generate}>Generate or replace key</button>
       <button className="btn btn-outline-secondary" type="button" disabled=${changingKey} onClick=${revoke}>Revoke key</button>
     </div>
     <output>${uploadKey}</output>
-    <p className="muted mt-2">Keep this key private. If you replace it, update the header in both Shortcuts.</p>
+    <p className="muted mt-2">Keep this key private. If you replace it, update the header in every connected Shortcut.</p>
     <div className="row g-4">
-      <div className="col-md-6">
+      <div className="col-md-6 col-lg-4">
         <h3>HomePod readings</h3>
         <label>HomePod upload URL <input className="form-control" value=${uploadUrl} readOnly /></label>
         <p className="muted mt-2 mb-0">Set Request Body to <strong>File</strong>, use your HomePod CSV as the file, and add <code>Content-Type: text/csv</code>. To get an airing notification, show the response’s <code>message</code> when <code>remind</code> is true.</p>
       </div>
-      <div className="col-md-6">
+      <div className="col-md-6 col-lg-4">
         <h3>Log ventilation</h3>
         <label>Ventilation URL <input className="form-control" value=${ventilationUrl} readOnly /></label>
         <p className="muted mt-2 mb-0">Leave the JSON request body empty. Run the Shortcut when you open the windows and check the <a href="#/climate">Ventilation log</a>.</p>
+      </div>
+      <div className="col-md-6 col-lg-4">
+        <h3>Vacuum before a stay</h3>
+        <label>Vacuum check URL <input className="form-control" value=${vacuumCheckUrl} readOnly /></label>
+        <p className="muted mt-2">Leave the JSON body empty. If <code>clean</code> is true, save the returned <code>id</code> and run your vacuum Shortcut.</p>
+        <label>Vacuum confirm URL <input className="form-control" value=${vacuumConfirmUrl} readOnly /></label>
+        <p className="muted mt-2 mb-0">After cleaning succeeds, send the saved <code>id</code> in a JSON field named <code>id</code>.</p>
       </div>
     </div>
   </section>`;

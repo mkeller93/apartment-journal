@@ -12,12 +12,34 @@ const cors = {
 };
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: cors });
 const service = { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` };
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+async function vacuum(request: Request, userId: string, action: string) {
+  const confirm = action === "confirm";
+  const input = confirm ? await request.json().catch(() => null) : null;
+  if (confirm && (typeof input?.id !== "string" || !uuid.test(input.id))) {
+    return json({ error: "Send the cleaning job ID as a JSON field named id." }, 400);
+  }
+  const rpc = confirm ? "vacuum_confirm" : "vacuum_check";
+  const parameters = confirm ? { p_user_id: userId, p_job_id: input.id } : { p_user_id: userId };
+  const result = await fetch(`${url}/rest/v1/rpc/${rpc}`, {
+    method: "POST",
+    headers: { ...service, "Content-Type": "application/json" },
+    body: JSON.stringify(parameters),
+  });
+  if (!result.ok) throw Error(`Vacuum request failed with HTTP ${result.status}.`);
+  const data = await result.json();
+  if (!confirm) return json(data);
+  return data === true ? json({ confirmed: true, id: input.id }) : json({ error: "Cleaning job not found." }, 404);
+}
 
 Deno.serve(async request => {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
   if (request.method !== "POST") return json({ error: "Use POST." }, 405);
 
-  const isVentilation = new URL(request.url).pathname.endsWith("/climate/ventilation");
+  const path = new URL(request.url).pathname;
+  const isVentilation = path.endsWith("/climate/ventilation");
+  const vacuumAction = /\/climate\/vacuum\/(check|confirm)$/.exec(path)?.[1];
   try {
     let userId;
     const uploadKey = request.headers.get("x-upload-key");
@@ -36,6 +58,7 @@ Deno.serve(async request => {
       }
     }
     if (!userId) return json({ error: "Sign in or provide a valid upload key." }, 401);
+    if (vacuumAction) return await vacuum(request, userId, vacuumAction);
 
     if (isVentilation) {
       const logged = await fetch(`${url}/rest/v1/ventilation_events?select=aired_at`, {
@@ -99,6 +122,7 @@ Deno.serve(async request => {
     });
   } catch (error) {
     console.error(error);
+    if (vacuumAction) return json({ error: "Could not process the cleaning job. Please retry." }, 503);
     return json({ error: isVentilation ? "Could not log ventilation. Please retry." : "Could not save readings. Please retry." }, 503);
   }
 });
