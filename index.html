@@ -451,10 +451,11 @@ function Chart({ title, timeline, field, target }) {
   </figure>`;
 }
 
-function Climate({ active, report, events }) {
+function Climate({ active, report, events, refreshRevision, onRefresh }) {
   const [selectedRoom, setRoom] = useState("");
   const [period, setPeriod] = useState("30");
-  const rooms = useQuery(async signal => active ? check(await db.rpc("reading_rooms").abortSignal(signal)) : [], [active], report);
+  const rooms = useQuery(async signal => active ? check(await db.rpc("reading_rooms").abortSignal(signal)) : [],
+    [active, refreshRevision], report, [], true);
   const room = rooms.includes(selectedRoom) ? selectedRoom : rooms[0] ?? "";
   const readings = useQuery(async signal => {
     if (!active || !room) return [];
@@ -463,7 +464,7 @@ function Climate({ active, report, events }) {
       const query = db.from("readings").select("measured_at,temperature,humidity,outdoor_temperature,outdoor_humidity").eq("room", room).order("measured_at", { ascending: false });
       return cutoff ? query.gte("measured_at", cutoff) : query;
     }, signal);
-  }, [active, room, period], report);
+  }, [active, room, period, refreshRevision], report);
   const timeline = useMemo(() => {
     const cutoff = period === "all" ? -Infinity : Date.now() - Number(period) * 86400000;
     return chartTimeline(readings, (events ?? []).filter(event => Date.parse(event.aired_at) >= cutoff));
@@ -475,7 +476,10 @@ function Climate({ active, report, events }) {
   const high = readings.filter(row => row.humidity > 50).length;
   return html`<section className="panel">
     <div className="d-flex flex-wrap justify-content-between align-items-end gap-3">
-      <h2>Indoor climate</h2>
+      <div>
+        <button type="button" className="btn btn-outline-secondary mb-3" onClick=${onRefresh}>Refresh readings</button>
+        <h2 className="mb-0">Indoor climate</h2>
+      </div>
       <div className="form-grid">
         <label>Room <select className="form-select" value=${room} onChange=${e => setRoom(e.target.value)}>
           ${rooms.map(name => html`<option key=${name} value=${name}>${name}</option>`)}
@@ -1080,12 +1084,13 @@ function PriceSettings({ user, pricing, report, onSave, fields, title, descripti
 function Dashboard({ route, user, report }) {
   const [stayRevision, refreshStays] = useState(0);
   const [pricingRevision, refreshPricing] = useState(0);
-  const [ventilationRevision, refreshVentilation] = useState(0);
+  const [climateRevision, refreshClimate] = useState(0);
+  const reloadClimate = () => refreshClimate(value => value + 1);
   const overview = route === "dashboard";
   const showClimate = overview || route === "climate";
   const ventilationEvents = useQuery(signal => showClimate
     ? pages(() => db.from("ventilation_events").select("id,aired_at").order("aired_at", { ascending: false }).order("id"), signal)
-    : Promise.resolve(null), [showClimate, ventilationRevision], report, null, true);
+    : Promise.resolve(null), [showClimate, climateRevision], report, null, true);
   const pricing = useQuery(async signal => check(await db.from("apartment_pricing")
     .select(Object.keys(defaultPricing).join(",")).eq("user_id", user.id).abortSignal(signal).maybeSingle()) ?? defaultPricing,
   [user.id, pricingRevision], report, null, true);
@@ -1098,8 +1103,8 @@ function Dashboard({ route, user, report }) {
     <div>
       <div className="page-intro"><h1 className="mb-1">${title}</h1><p className="mb-0">${description}</p></div>
       <div hidden=${!showClimate}>
-        <${Climate} active=${showClimate} report=${report} events=${ventilationEvents} />
-        ${showClimate && html`<${VentilationHistory} events=${ventilationEvents} onRefresh=${() => refreshVentilation(value => value + 1)} />`}
+        <${Climate} active=${showClimate} report=${report} events=${ventilationEvents} refreshRevision=${climateRevision} onRefresh=${reloadClimate} />
+        ${showClimate && html`<${VentilationHistory} events=${ventilationEvents} onRefresh=${reloadClimate} />`}
       </div>
       <div hidden=${!overview && route !== "stays"}>
         <${StayComparison} user=${user} report=${report} pricing=${pricing} revision=${stayRevision}
