@@ -19,7 +19,7 @@ The build uses the project URL and **publishable** key from the Supabase dashboa
 - To serve the dashboard from Supabase itself, configure a Supabase custom domain, run `supabase functions deploy dashboard`, and open `https://YOUR_CUSTOM_DOMAIN/functions/v1/dashboard`. Open the custom domain URL in your browser even if the build uses the default project URL for requests.
 - With the default `supabase.co` domain, publish `dist/index.html` to a static web host or open it through a local HTTP server. Supabase still runs the database, authentication and upload endpoint.
 
-The app uses `#/sign-in` and the protected routes `#/dashboard`, `#/climate`, `#/stays`, `#/car`, and `#/settings`. Existing `#/ledger` links redirect to Apartment stays, and `#/import` links redirect to Settings. Opening a protected link while signed out takes you to sign-in and then back to the requested view. Supabase validates the session, and database policies enforce ownership for journal data.
+The app uses `#/sign-in` and the protected routes `#/dashboard`, `#/climate`, `#/trip`, `#/stays`, `#/car`, and `#/settings`. Existing `#/ledger` links redirect to Apartment stays, and `#/import` links redirect to Settings. Opening a protected link while signed out takes you to sign-in and then back to the requested view. Supabase validates the session, and database policies enforce ownership for journal data.
 
 See the [Supabase deployment guide](https://supabase.com/docs/guides/functions/deploy) and the [HTML serving restrictions](https://supabase.com/docs/guides/functions/limits).
 
@@ -37,6 +37,12 @@ The frontend uses hash routes, so links such as `#/import` work under the reposi
 Under **Apartment stays**, log each stay using its check-in and check-out dates. The check-out day is excluded, and stays spanning months are split by night. The estimate starts at CHF 250 per night in June–October and CHF 350 in November–May. **Settings** lets you change both rates and the CHF 2,000 monthly apartment cost. Saved rates apply to every month in the comparison.
 
 The annual chart shows estimated booking cost as a percentage of rent for all 12 months. At 100% the costs are equal. Above 100%, the apartment cost less than the estimated alternative. Select a month to see the costs and stays for that month.
+
+## Plan an upcoming trip
+
+**Upcoming trip** uses your next saved stay and shows up to three days of Klosters weather from check-in, when available within Open-Meteo’s 16-day forecast window. Save meal ideas in **Settings → Favourite meals**.
+
+To enable in-app GPT meal plans and shopping lists, deploy `supabase functions deploy trip-menu` and set `OPENAI_API_KEY` and `OPENAI_MENU_USER_ID` under **Supabase → Edge Functions → Secrets**. The user ID is the allowed account’s UUID in **Authentication → Users**. The function sends the number of days and people and saved favourite meals to OpenAI. Dates and account identifiers stay in Supabase.
 
 ## Estimate charging costs
 

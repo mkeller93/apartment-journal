@@ -22,6 +22,7 @@ const axisDay = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone:
 const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" });
 const routes = new Map([
   ["dashboard", ["Overview", "Indoor climate and stay costs for your holiday apartment."]],
+  ["trip", ["Upcoming trip", "Check your next stay in Klosters and plan meals for it."]],
   ["climate", ["Indoor climate", "Review temperature and humidity by room."]],
   ["stays", ["Apartment stays", "Log stays and compare the annual cost of booking elsewhere."]],
   ["car", ["Car expenses", "Estimate Škoda Enyaq charging costs for your Klosters stays."]],
@@ -438,6 +439,164 @@ const nextMonth = month => {
   return end.toISOString().slice(0, 10);
 };
 const nightsBetween = (start, end) => (dateTimeUtc(end) - dateTimeUtc(start)) / dayMs;
+const forecastDays = 16;
+
+function forecastLabel(code) {
+  if (code == null) return "Conditions unavailable";
+  if (code === 0) return "Clear";
+  if (code === 1) return "Mostly clear";
+  if (code === 2) return "Partly cloudy";
+  if (code === 3) return "Overcast";
+  if (code === 45 || code === 48) return "Fog";
+  if (code >= 95) return "Thunderstorms";
+  if ([71, 73, 75, 77, 85, 86].includes(code)) return "Snow";
+  if ([56, 57, 66, 67].includes(code)) return "Freezing rain";
+  if (code >= 80) return "Rain showers";
+  return code < 60 ? "Drizzle" : "Rain";
+}
+
+async function fetchTripForecast(stay, signal) {
+  const query = new URLSearchParams({
+    latitude: "46.86936", longitude: "9.88076", timezone: zone, forecast_days: String(forecastDays),
+    daily: "weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max",
+  });
+  const response = await fetch("https://api.open-meteo.com/v1/forecast?" + query, { signal });
+  if (!response.ok) throw Error("Klosters weather is temporarily unavailable.");
+  const { daily } = await response.json();
+  return daily.time.flatMap((day, index) => {
+    if (day < stay.check_in || day > stay.check_out || nightsBetween(stay.check_in, day) >= 3) return [];
+    const low = daily.temperature_2m_min[index], high = daily.temperature_2m_max[index];
+    if (!Number.isFinite(low) || !Number.isFinite(high)) return [];
+    return [{ day, low, high, condition: forecastLabel(daily.weather_code[index]), rain: daily.precipitation_probability_max[index] }];
+  });
+}
+
+function TripForecast({ stay }) {
+  const inRange = nightsBetween(today, stay.check_in) < forecastDays;
+  const forecast = useQuery(async signal => {
+    if (!inRange) return { days: [] };
+    try { return { days: await fetchTripForecast(stay, signal) }; }
+    catch { return { error: "Klosters weather is temporarily unavailable." }; }
+  }, [stay.check_in, stay.check_out], () => {}, null);
+  return html`<section className="panel">
+    <h2>Klosters forecast</h2>
+    ${!forecast && html`<p className="muted mb-0">Loading the forecast…</p>`}
+    ${forecast?.error && html`<p className="muted mb-0">${forecast.error}</p>`}
+    ${forecast?.days?.length === 0 && html`<p className="muted mb-0">
+      ${inRange ? "There’s no forecast for the trip dates yet." : "Your check-in is beyond the 16-day forecast window."}
+    </p>`}
+    ${forecast?.days?.length > 0 && html`<div className="grid">
+      ${forecast.days.map(day => html`<${Metric} key=${day.day} label=${stayDateFormat.format(dateTimeUtc(day.day))}
+        value=${day.low + " to " + day.high + " °C"}
+        detail=${day.condition + (day.rain == null ? "" : " · " + day.rain + "% chance of precipitation")} />`)}
+    </div>`}
+    <a href="https://open-meteo.com/" className="muted">Forecast by Open-Meteo</a>
+  </section>`;
+}
+
+function TripMenu({ stay, nights, report }) {
+  const [busy, run] = useAction(report);
+  const [menu, setMenu] = useState(null);
+  const [message, setMessage] = useState("");
+  function generate(event) {
+    event.preventDefault();
+    const guests = Number(new FormData(event.currentTarget).get("guests"));
+    run(async () => {
+      setMessage("");
+      const { session } = check(await db.auth.getSession());
+      if (!session) throw Error("Sign in again to plan meals.");
+      const response = await fetch(url + "/functions/v1/trip-menu", {
+        method: "POST",
+        headers: { apikey: publishableKey, Authorization: "Bearer " + session.access_token, "Content-Type": "application/json" },
+        body: JSON.stringify({ stayId: stay.id, guests }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setMessage(result.error || "Could not generate a menu.");
+        return;
+      }
+      setMenu({ ...result, guests });
+    });
+  }
+  return html`<section className="panel">
+    <h2>Meal plan and shopping list</h2>
+    <p className="muted">GPT can plan breakfast, lunch and dinner using your <a href="#/settings">favourite meals</a>. The plan starts on check-in and covers up to 31 nights.</p>
+    <form className="form-grid" onSubmit=${generate}>
+      <label>People <input className="form-control" name="guests" type="number" min="1" max="16" defaultValue="1" required /></label>
+      <button className="btn btn-primary" disabled=${busy}>${busy ? "Planning meals…" : "Generate meal plan"}</button>
+    </form>
+    ${message && html`<p className="notice mb-0" role="status">${message}</p>`}
+    ${menu && html`
+      <h3 className="mt-4">Menu for ${menu.guests} ${menu.guests === 1 ? "person" : "people"}</h3>
+      <div className="table-responsive"><table className="table table-hover align-middle">
+        <thead><tr><th scope="col">Date</th><th scope="col">Breakfast</th><th scope="col">Lunch</th><th scope="col">Dinner</th></tr></thead>
+        <tbody>${menu.days.map((day, index) => html`<tr key=${index}>
+          <th scope="row">${stayDateFormat.format(dateTimeUtc(stay.check_in) + index * dayMs)}</th>
+          <td>${day.breakfast}</td><td>${day.lunch}</td><td>${day.dinner}</td>
+        </tr>`)}</tbody>
+      </table></div>
+      ${nights > menu.days.length && html`<p className="muted mt-2">Showing the first ${menu.days.length} nights of this stay.</p>`}
+      <h3 className="mt-4">Shopping list</h3>
+      <div className="grid">${menu.shopping.map((group, index) => html`<div className="metric" key=${index}>
+        <h4 className="fs-6">${group.section}</h4>
+        <ul className="mb-0 ps-3">${group.items.map((item, itemIndex) => html`<li key=${itemIndex}>${item.quantity} ${item.name}</li>`)}</ul>
+      </div>`)}</div>`}
+  </section>`;
+}
+
+function UpcomingTrip({ revision, report }) {
+  const next = useQuery(async signal => {
+    const data = check(await db.from("apartment_stays").select("id,check_in,check_out")
+      .gte("check_in", today).order("check_in").order("id").limit(1).abortSignal(signal).maybeSingle());
+    return { stay: data };
+  }, [revision], report, null);
+  const stay = next?.stay;
+  if (!next) return html`<div className="panel muted">Checking upcoming stays…</div>`;
+  if (!stay) return html`<section className="panel">
+    <h2>No upcoming stay</h2><p className="mb-0"><a href="#/stays">Add a stay</a> to see your trip here.</p>
+  </section>`;
+  const nights = nightsBetween(stay.check_in, stay.check_out);
+  return html`
+    <section className="panel">
+      <h2>Next stay in Klosters</h2>
+      <div className="grid">
+        <${Metric} label="Check-in" value=${stayDateFormat.format(dateTimeUtc(stay.check_in))} />
+        <${Metric} label="Check-out" value=${stayDateFormat.format(dateTimeUtc(stay.check_out))} />
+        <${Metric} label="Nights" value=${nights} />
+      </div>
+    </section>
+    <${TripForecast} key=${stay.id} stay=${stay} />
+    <${TripMenu} key=${stay.id + "-menu"} stay=${stay} nights=${nights} report=${report} />`;
+}
+
+function FavouriteMeals({ user, report }) {
+  const [busy, run] = useAction(report);
+  const meals = useQuery(async signal => {
+    const data = check(await db.from("trip_preferences").select("favourite_meals").eq("user_id", user.id).abortSignal(signal).maybeSingle());
+    return data?.favourite_meals ?? [];
+  }, [user.id], report, null);
+  function save(event) {
+    event.preventDefault();
+    const input = event.currentTarget.elements.meals.value;
+    run(async () => {
+      const favourite_meals = [...new Set(input.split(/\r?\n/).map(meal => meal.trim()).filter(Boolean))];
+      if (favourite_meals.length > 30 || favourite_meals.some(meal => meal.length > 100)) {
+        throw Error("Enter up to 30 meals, with up to 100 characters per meal.");
+      }
+      check(await db.from("trip_preferences").upsert({ user_id: user.id, favourite_meals }));
+      report("Favourite meals saved.");
+    });
+  }
+  return html`<section className="panel">
+    <h2>Favourite meals</h2>
+    <p className="muted">Enter one meal per line. The trip planner uses them as suggestions when you generate a menu.</p>
+    ${meals && html`<form onSubmit=${save}>
+      <label>Meals <textarea className="form-control" name="meals" rows="4" maxLength="3030"
+        placeholder="Rösti with fried eggs" defaultValue=${meals.join("\n")} disabled=${busy}></textarea></label>
+      <button className="btn btn-primary mt-2" disabled=${busy}>Save favourite meals</button>
+    </form>`}
+  </section>`;
+}
 const isSummerMonth = monthNumber => monthNumber >= 6 && monthNumber <= 10;
 
 function stayNightsInMonth(stay, monthStart, monthEnd) {
@@ -714,12 +873,14 @@ function Dashboard({ route, user, report }) {
           onChange=${() => refreshStays(value => value + 1)} />
       </div>
       ${route === "car" && html`<${CarExpenses} pricing=${pricing} revision=${stayRevision} report=${report} />`}
+      ${route === "trip" && html`<${UpcomingTrip} revision=${stayRevision} report=${report} />`}
       <div hidden=${route !== "settings"}>
         <${PriceSettings} title="Stay comparison rates" description="Use a nightly estimate for a hotel room or a comparable Airbnb in Klosters."
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${stayPricingFields} />
         <${PriceSettings} title="EV charging assumptions" description=${html`<a href=${routeMap} target="_blank" rel="noopener noreferrer">Samstagern station to Klosters Platz</a> is about 111.9 km by road.`}
           user=${user} report=${report} pricing=${pricing} onSave=${pricingSaved} fields=${carPricingFields} />
         <${ShortcutSettings} user=${user} report=${report} />
+        <${FavouriteMeals} user=${user} report=${report} />
       </div>
     </div>
   </div>`;
