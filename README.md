@@ -70,11 +70,11 @@ New readings include hourly outdoor temperature and relative humidity for Kloste
 
 Find the URLs and the shared upload key under **Settings → Apple Shortcuts**. If you replace the key, update it in every connected Shortcut.
 
-### Vacuum before a stay
+### Vacuum before and after stays
 
-1. POST to the **Vacuum check URL** with the `x-upload-key` header and an empty body. The eligible check-in dates are today, tomorrow, and the day after tomorrow in Zurich time.
-2. If the response has `clean: true`, save the returned `id` and run your vacuum Shortcut. If it has `clean: false`, stop.
-3. After cleaning succeeds, POST to the **Vacuum confirm URL** with the same header and a JSON body containing the saved ID, such as `{"id":"the returned UUID"}`. The response has `confirmed: true`. Repeating a confirmation is safe, and later checks skip the confirmed stay.
+1. POST to the **Vacuum check URL** with the `x-upload-key` header and an empty body. A before-stay job is due when the next check-in is today, tomorrow, or the day after. An after-stay job is due when the most recently started stay checked out more than two calendar days ago, in Zurich time. If both are due, the before-stay job comes first.
+2. If the response has `clean: true`, save the returned `id` and run your vacuum Shortcut. The `phase` field is `before` or `after`. If `clean` is false, stop.
+3. After cleaning succeeds, POST to the **Vacuum confirm URL** with the same header and a JSON body containing the saved ID, such as `{"id":"the returned UUID"}`. The response has `confirmed: true`. Repeated confirmations are safe. Before- and after-stay jobs use separate IDs.
 
 ### Log ventilation
 

@@ -418,11 +418,11 @@ function ShortcutSettings({ user, report }) {
         <p className="muted mt-2 mb-0">Leave the JSON request body empty. Run the Shortcut when you open the windows and check the <a href="#/climate">Ventilation log</a>.</p>
       </div>
       <div className="col-md-6 col-lg-4">
-        <h3>Vacuum before a stay</h3>
+        <h3>Vacuum before and after stays</h3>
         <label>Vacuum check URL <input className="form-control" value=${vacuumCheckUrl} readOnly /></label>
-        <p className="muted mt-2">Leave the JSON body empty. If <code>clean</code> is true, save the returned <code>id</code> and run your vacuum Shortcut.</p>
+        <p className="muted mt-2">Leave the JSON body empty. If <code>clean</code> is true, save the <code>id</code> and run your vacuum Shortcut. The <code>phase</code> says <code>before</code> or <code>after</code>.</p>
         <label>Vacuum confirm URL <input className="form-control" value=${vacuumConfirmUrl} readOnly /></label>
-        <p className="muted mt-2 mb-0">After cleaning succeeds, send the saved <code>id</code> in a JSON field named <code>id</code>.</p>
+        <p className="muted mt-2 mb-0">After cleaning succeeds, send the saved <code>id</code> in a JSON field named <code>id</code>. Before- and after-stay jobs are confirmed separately.</p>
       </div>
     </div>
   </section>`;
