@@ -87,11 +87,16 @@
   .chart-dialog .chart-plot, .chart-dialog .chart-panel { flex: 1; }
   .chart-dialog .chart-panel { min-height: 200px; }
   .chart-dialog canvas { position: absolute; inset: 0; height: 100%; margin: 0; }
-  .chart-legend { display: flex; flex-wrap: wrap; gap: .35rem 1rem; color: var(--muted); font-size: .85rem; margin-bottom: .4rem; }
-  .chart-legend span { display: inline-flex; align-items: center; gap: .35rem; }
-  .chart-legend i { width: 1.35rem; border-top: 2px solid #21604f; }
-  .chart-legend .threshold { border-top: 2px dotted #a26624; }
-  .chart-legend .ventilation { border-top: 2px dashed #7851a9; }
+  .chart-legend { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .4rem; }
+  .chart-legend button {
+    display: inline-flex; align-items: center; gap: .35rem; min-height: 2rem; padding: .2rem .5rem;
+    border: 1px solid var(--line); border-radius: .4rem; background: #eef7f2;
+    color: var(--pine); font-size: .85rem; text-align: left;
+  }
+  .chart-legend button[aria-pressed="false"] { background: white; color: var(--muted); text-decoration: line-through; }
+  .chart-legend button[aria-pressed="false"] i { opacity: .45; }
+  .chart-legend button:focus-visible { outline: 2px solid var(--pine); outline-offset: 2px; }
+  .chart-legend i { flex: 0 0 1.35rem; border-top: 2px solid; }
   .chart-panel { position: relative; }
   .chart-panel canvas { cursor: crosshair; }
   .chart-cursor-track {

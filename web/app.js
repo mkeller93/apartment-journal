@@ -21,6 +21,7 @@ const chartDateTime = new Intl.DateTimeFormat("en-GB", {
 const axisDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: zone });
 const axisTime = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone });
 const axisDay = new Intl.DateTimeFormat("sv-SE", { dateStyle: "short", timeZone: zone });
+const zurichOffset = new Intl.DateTimeFormat("en-GB", { timeZone: zone, timeZoneName: "longOffset" });
 const chf = new Intl.NumberFormat("en-CH", { style: "currency", currency: "CHF" });
 const routes = new Map([
   ["dashboard", ["Overview", "Indoor climate and stay costs for your holiday apartment."]],
@@ -73,9 +74,9 @@ function chartTimeline(readings, events) {
 
 function chartSeries(timeline, rooms, field) {
   const indoor = new Map(rooms.map((room, index) => [
-    room, { label: room, color: roomColor(index), dash: [], points: [] },
+    room, { id: "room:" + room, label: room, color: roomColor(index), dash: [], points: [] },
   ]));
-  const outdoor = { label: "Outdoor · Klosters", color: "#286ba4", dash: [6, 4], points: [] };
+  const outdoor = { id: "outdoor", label: "Outdoor · Klosters", color: "#286ba4", dash: [6, 4], points: [] };
   const outdoorField = "outdoor_" + field;
   for (let index = timeline.length - 1; index >= 0; index--) {
     const { time, readings } = timeline[index];
@@ -89,7 +90,7 @@ function chartSeries(timeline, rooms, field) {
   return [...indoor.values(), outdoor].filter(series => series.points.some(point => point.value != null));
 }
 
-function plot(canvas, timeline, series, target) {
+function plot(canvas, timeline, series, target, showVentilation) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (!width || !height || !timeline.length) return;
   const ratio = window.devicePixelRatio || 1;
@@ -114,7 +115,7 @@ function plot(canvas, timeline, series, target) {
   ctx.font = "12px system-ui";
   ctx.fillStyle = "#4c6056";
   ctx.strokeStyle = "#dee7df";
-  for (let i = 0; series.length && i <= 4; i++) {
+  for (let i = 0; (series.length || target !== undefined) && i <= 4; i++) {
     const value = low + (high - low) * i / 4;
     ctx.beginPath(); ctx.moveTo(left, y(value)); ctx.lineTo(right, y(value)); ctx.stroke();
     ctx.fillText(Number(value.toFixed(1)), 0, y(value) + 4);
@@ -125,7 +126,7 @@ function plot(canvas, timeline, series, target) {
     const label = axis.format(last);
     ctx.fillText(label, right - ctx.measureText(label).width, height - 5);
   }
-  if (series.length && target !== undefined) {
+  if (target !== undefined) {
     ctx.strokeStyle = "#a26624";
     ctx.setLineDash([2, 4]);
     ctx.beginPath(); ctx.moveTo(left, y(target)); ctx.lineTo(right, y(target)); ctx.stroke();
@@ -151,6 +152,7 @@ function plot(canvas, timeline, series, target) {
     }
     ctx.stroke();
   }
+  if (!showVentilation) return;
   ctx.strokeStyle = ventilationColor;
   ctx.fillStyle = ventilationColor;
   ctx.lineWidth = 1.5;
@@ -255,8 +257,18 @@ function closestChartPoint(timeline, target) {
 function Chart({ title, timeline, rooms, field, target }) {
   const dialog = useRef(null);
   const [expanded, setExpanded] = useState(false);
+  const [hidden, setHidden] = useState(() => new Set());
   const series = useMemo(() => chartSeries(timeline, rooms, field), [timeline, rooms, field]);
-  const chartProps = { title, timeline, series, field, target };
+  function toggleSeries(id) {
+    setHidden(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const chartProps = { title, timeline, series, field, target, hidden, toggleSeries };
+  if (!timeline.length) return null;
   return html`<figure>
     <div className="chart-heading">
       <h3>${title}</h3>
@@ -278,56 +290,72 @@ function Chart({ title, timeline, rooms, field, target }) {
   </figure>`;
 }
 
-function ChartPlot({ title, timeline, series, field, target }) {
+function ChartPlot({ title, timeline, series, field, target, hidden, toggleSeries }) {
   const canvas = useRef(null);
   const [selection, setSelection] = useState(null);
-  const selectedIndex = selection?.timeline === timeline ? selection.index : null;
-  const selected = selectedIndex === null ? null : timeline[selectedIndex];
+  const visibleSeries = useMemo(() => series.filter(({ id }) => !hidden.has(id)), [series, hidden]);
+  const showThreshold = series.length > 0 && target !== undefined;
+  const visibleTarget = showThreshold && !hidden.has("threshold") ? target : undefined;
+  const showVentilation = !hidden.has("ventilation");
+  const showOutdoor = !hidden.has("outdoor");
+  const outdoorField = "outdoor_" + field;
+  const inspectable = useMemo(() => timeline.filter(({ airings, readings }) =>
+    (showVentilation && airings > 0) || readings.some(row =>
+      (!hidden.has("room:" + row.room) && row[field] != null) ||
+      (showOutdoor && row[outdoorField] != null)
+    )
+  ), [timeline, hidden, field, outdoorField, showVentilation, showOutdoor]);
+  const selectedIndex = selection?.timeline === inspectable ? selection.index : null;
+  const selected = selectedIndex === null ? null : inspectable[selectedIndex];
   const newest = timeline[0].time;
   const oldest = timeline.at(-1).time;
   const position = selected && (newest === oldest ? .5 : (selected.time - oldest) / (newest - oldest));
-  const outdoorField = "outdoor_" + field;
   const outdoor = selected?.readings.find(row => row[outdoorField] != null)?.[outdoorField];
   const units = field === "humidity" ? "%" : " °C";
   useEffect(() => {
     const element = canvas.current;
-    const draw = () => plot(element, timeline, series, target);
+    const draw = () => plot(element, timeline, visibleSeries, visibleTarget, showVentilation);
     const observer = new ResizeObserver(draw);
     observer.observe(element);
     draw();
     return () => observer.disconnect();
-  }, [timeline, series, target]);
+  }, [timeline, visibleSeries, visibleTarget, showVentilation]);
   function select(index) {
-    setSelection(previous => previous?.timeline === timeline && previous.index === index ? previous : { timeline, index });
+    setSelection(previous => previous?.timeline === inspectable && previous.index === index ? previous : { timeline: inspectable, index });
   }
   function point(event) {
     const rect = event.currentTarget.getBoundingClientRect();
     const plotWidth = rect.width - chartLeft - chartRight;
-    if (plotWidth <= 0) return;
+    if (plotWidth <= 0 || !inspectable.length) return;
     const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left - chartLeft) / plotWidth));
     const timestamp = oldest + fraction * (newest - oldest);
-    select(closestChartPoint(timeline, timestamp));
+    select(closestChartPoint(inspectable, timestamp));
   }
   function moveSelection(event) {
     if (event.key === "Escape") {
       setSelection(null);
       return;
     }
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (!inspectable.length || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
     event.preventDefault();
     const offset = event.key === "ArrowLeft" ? 1 : -1;
-    select(selectedIndex === null ? 0 : Math.max(0, Math.min(timeline.length - 1, selectedIndex + offset)));
+    select(selectedIndex === null ? 0 : Math.max(0, Math.min(inspectable.length - 1, selectedIndex + offset)));
   }
+  const legend = [
+    ...series.map(({ id, label, color, dash }) => ({ id, label, color, lineStyle: dash.length ? "dashed" : "solid" })),
+    ...(showThreshold ? [{ id: "threshold", label: target + "% indoor threshold", color: "#a26624", lineStyle: "dotted" }] : []),
+    { id: "ventilation", label: "Ventilation", color: ventilationColor, lineStyle: "dashed" },
+  ];
   return html`<div className="chart-plot">
-    <div className="chart-legend">
-      ${series.map(({ label, color, dash }) => html`<span key=${label + color}><i aria-hidden="true"
-        style=${{ borderColor: color, borderTopStyle: dash.length ? "dashed" : "solid" }}></i>${label}</span>`)}
-      ${series.length > 0 && target !== undefined && html`<span><i className="threshold" aria-hidden="true"></i>${target}% indoor threshold</span>`}
-      <span><i className="ventilation" aria-hidden="true"></i>Ventilation</span>
+    <div className="chart-legend" role="group" aria-label=${title + " series"}>
+      ${legend.map(({ id, label, color, lineStyle }) => html`
+        <button key=${id} type="button" aria-pressed=${!hidden.has(id)} onClick=${() => toggleSeries(id)}>
+          <i aria-hidden="true" style=${{ borderColor: color, borderTopStyle: lineStyle }}></i>${label}
+        </button>`)}
     </div>
     <div className="chart-panel" style=${{ "--chart-left": chartLeft + "px", "--chart-right": chartRight + "px", "--reading-x": (position * 100) + "%" }}>
       <canvas ref=${canvas} role="img" tabIndex="0"
-        aria-label=${title + " and ventilation events. Use the arrow keys to inspect the timeline."}
+        aria-label=${title + ". Use the arrow keys to inspect the visible readings and events."}
         onPointerMove=${event => { if (event.pointerType !== "touch") point(event); }}
         onPointerDown=${point}
         onPointerLeave=${event => { if (event.pointerType !== "touch") setSelection(null); }}
@@ -336,35 +364,47 @@ function ChartPlot({ title, timeline, series, field, target }) {
         <span className="chart-cursor-track" aria-hidden="true"></span>
         <div className="chart-reading" role="status">
           <strong>${chartDateTime.format(new Date(selected.time))}</strong>
-          ${selected.airings > 0 && html`<div>${selected.airings === 1 ? "Ventilation logged" : selected.airings + " ventilation events"}</div>`}
-          ${selected.readings.map(row => html`<div key=${row.room}>${row.room} <b>${row[field] + units}</b></div>`)}
-          ${selected.readings.length > 0 && html`<div>Outdoor · Klosters <b>${outdoor == null ? "Unavailable" : outdoor + units}</b></div>`}
+          ${showVentilation && selected.airings > 0 && html`<div>${selected.airings === 1 ? "Ventilation logged" : selected.airings + " ventilation events"}</div>`}
+          ${selected.readings.filter(row => !hidden.has("room:" + row.room) && row[field] != null)
+            .map(row => html`<div key=${row.room}>${row.room} <b>${row[field] + units}</b></div>`)}
+          ${showOutdoor && outdoor != null && html`<div>Outdoor · Klosters <b>${outdoor + units}</b></div>`}
         </div>`}
     </div>
   </div>`;
 }
 
+function climateCutoff(period, now = Date.now()) {
+  if (period === "all") return null;
+  if (period !== "today") return new Date(now - Number(period) * 86400000).toISOString();
+  const day = axisDay.format(now);
+  // Zurich's offset at 00:00 UTC also applies at the preceding local midnight.
+  const offset = zurichOffset.formatToParts(Date.parse(day + "T00:00:00Z"))
+    .find(part => part.type === "timeZoneName").value.slice(3);
+  return new Date(day + "T00:00:00" + offset).toISOString();
+}
+
 function Climate({ active, report, events, refreshRevision, onRefresh }) {
   const [selectedRoom, setRoom] = useState("");
   const [period, setPeriod] = useState("30");
+  const zurichDay = period === "today" ? axisDay.format() : null;
+  const cutoff = useMemo(() => climateCutoff(period), [period, refreshRevision, active, zurichDay]);
   const rooms = useQuery(async signal => active ? check(await db.rpc("reading_rooms").abortSignal(signal)) : [],
     [active, refreshRevision], report, [], true);
   const allReadings = useQuery(async signal => {
     if (!active) return [];
-    const cutoff = period === "all" ? null : new Date(Date.now() - Number(period) * 86400000).toISOString();
     return pages(() => {
       const query = db.from("readings").select("room,measured_at,temperature,humidity,outdoor_temperature,outdoor_humidity")
         .order("measured_at", { ascending: false }).order("room");
       return cutoff ? query.gte("measured_at", cutoff) : query;
     }, signal);
-  }, [active, period, refreshRevision], report);
+  }, [active, cutoff, refreshRevision], report);
   const chartRooms = useMemo(() => [...new Set([...rooms, ...allReadings.map(row => row.room)])].sort(), [rooms, allReadings]);
   const room = chartRooms.includes(selectedRoom) ? selectedRoom : rooms[0] ?? chartRooms[0] ?? "";
   const readings = useMemo(() => allReadings.filter(row => row.room === room), [allReadings, room]);
   const timeline = useMemo(() => {
-    const cutoff = period === "all" ? -Infinity : Date.now() - Number(period) * 86400000;
-    return chartTimeline(allReadings, (events ?? []).filter(event => Date.parse(event.aired_at) >= cutoff));
-  }, [allReadings, events, period]);
+    const since = cutoff ? Date.parse(cutoff) : -Infinity;
+    return chartTimeline(allReadings, (events ?? []).filter(event => Date.parse(event.aired_at) >= since));
+  }, [allReadings, events, cutoff]);
   const latest = readings[0];
   const fresh = latest && Date.now() - Date.parse(latest.measured_at) <= 2 * 3600000;
   const warning = fresh && latest.humidity > 50;
@@ -381,7 +421,8 @@ function Climate({ active, report, events, refreshRevision, onRefresh }) {
           ${chartRooms.map(name => html`<option key=${name} value=${name}>${name}</option>`)}
         </select></label>
         <label>History <select className="form-select" value=${period} onChange=${e => setPeriod(e.target.value)}>
-          <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="all">All readings</option>
+          <option value="today">Today</option><option value="7">7 days</option><option value="30">30 days</option>
+          <option value="90">90 days</option><option value="all">All readings</option>
         </select></label>
       </div>
     </div>
@@ -399,9 +440,8 @@ function Climate({ active, report, events, refreshRevision, onRefresh }) {
           value=${latest.outdoor_temperature == null ? "—" : latest.outdoor_temperature + " °C"}
           detail=${latest.outdoor_humidity == null ? "No weather for this reading" : latest.outdoor_humidity + "% relative humidity"} />
       </div>`}
-    ${timeline.length > 0 && html`
-      <${Chart} title="Relative humidity (%)" timeline=${timeline} rooms=${chartRooms} field="humidity" target=${50} />
-      <${Chart} title="Temperature (°C)" timeline=${timeline} rooms=${chartRooms} field="temperature" />`}
+    <${Chart} title="Relative humidity (%)" timeline=${timeline} rooms=${chartRooms} field="humidity" target=${50} />
+    <${Chart} title="Temperature (°C)" timeline=${timeline} rooms=${chartRooms} field="temperature" />
     ${latest && html`
       <details><summary>Recent measurements</summary><div className="table-responsive"><table className="table table-hover">
         <thead><tr><th>Measured in Zurich time</th><th>Indoor temperature</th><th>Indoor humidity</th><th>Outdoor temperature</th><th>Outdoor humidity</th></tr></thead>
