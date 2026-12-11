@@ -416,7 +416,7 @@ function Climate({ active, report, events, refreshRevision, onRefresh }) {
         <button type="button" className="btn btn-outline-secondary mb-3" onClick=${onRefresh}>Refresh readings</button>
         <h2 className="mb-0">Indoor climate</h2>
       </div>
-      <div className="form-grid">
+      <div className="form-grid climate-filters">
         <label>Summary room <select className="form-select" value=${room} onChange=${e => setRoom(e.target.value)}>
           ${chartRooms.map(name => html`<option key=${name} value=${name}>${name}</option>`)}
         </select></label>
